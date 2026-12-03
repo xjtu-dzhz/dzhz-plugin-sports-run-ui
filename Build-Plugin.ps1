@@ -4,6 +4,8 @@ param(
     [switch]$GenerateKey
 )
 $ErrorActionPreference = 'Stop'
+$KeyFile = [System.IO.Path]::GetFullPath($KeyFile, (Get-Location).Path)
+$OutputZip = [System.IO.Path]::GetFullPath($OutputZip, (Get-Location).Path)
 $key = [System.Security.Cryptography.ECDsa]::Create([System.Security.Cryptography.ECCurve+NamedCurves]::nistP256)
 try {
     if ($GenerateKey) {
@@ -30,9 +32,9 @@ try {
         manifestVersion = 1
         id = 'top.dzhz.plugin.sports_run_ui'
         name = '乐跑界面优化'
-        summary = '可选的学校实时乐跑界面、提示和地图交互优化'
-        version = '1.0.0'
-        versionCode = 1
+        summary = '可选的学校实时乐跑快速进入、界面、提示和地图交互优化'
+        version = '1.1.4'
+        versionCode = 6
         minAppVersionCode = 103
         author = @{ name = '校园体育贡献者' }
         type = 'web-ui'
