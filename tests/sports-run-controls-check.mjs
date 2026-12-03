@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 
 // Run with node; BROWSER_PATH can point to a local Chromium/Chrome/Edge executable.
-const source = fs.readFileSync(new URL("../../../../plugin/sports-run-ui/sports-run-ui.js", import.meta.url), "utf8");
+const source = fs.readFileSync(new URL("../sports-run-ui.js", import.meta.url), "utf8");
 const theme = { background: "#f5f5f5", foreground: "#111111", primary: "#247cff", dark: false };
 const controls = `(${source})(${JSON.stringify(theme)})`;
 const schoolUrl = "https://tyxylp.xjtu.edu.cn/bdlp_h5_fitness_test/view/h5xajt/#/pages/run/index";
