@@ -3,6 +3,10 @@
 学校实时乐跑默认直接显示原网页。本插件为可选的 `web-ui` 扩展，不随 App 自动安装或启用。
 只修改学校 H5 的显示、提示记忆和地图控件；定位采集、打卡、跑步保存与计分仍由学校实现。
 
+已签名安装包可从
+[GitHub Releases](https://github.com/xjtu-dzhz/dzhz-plugin-sports-run-ui/releases/latest/download/sports-run-ui.zip)
+下载；也可以按下面步骤从源码重新构建。
+
 在 PowerShell 7 中打包：
 
 ```powershell
