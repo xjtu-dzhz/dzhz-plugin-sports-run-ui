@@ -3,27 +3,33 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { resolveBrowser } from "./browser.mjs";
 
-const sourceFile = [
-  new URL("../sports-run-ui.js", import.meta.url),
-  new URL("../../../../plugin/sports-run-ui/sports-run-ui.js", import.meta.url),
-].find(file => fs.existsSync(file));
-assert.ok(sourceFile, "The local extension source exists");
+const sourceFile = new URL("../sports-run-ui.js", import.meta.url);
+assert.ok(fs.existsSync(sourceFile), "The independent repository's extension source exists");
 const source = fs.readFileSync(sourceFile, "utf8");
 const theme = { background: "#f5f5f5", foreground: "#111111", primary: "#247cff", dark: false };
 const script = value => `(${source})(${JSON.stringify(value)})`;
 const schoolUrl = "https://tyxylp.xjtu.edu.cn/bdlp_h5_fitness_test/view/h5xajt/";
+assert.ok(Number(process.versions.node.split(".")[0]) >= 22, "Install Node.js 22+ to run the browser regression");
+const browserPath = resolveBrowser();
+const fixtureFont = process.env.SPORTS_RUN_UI_FONT ? fs.readFileSync(process.env.SPORTS_RUN_UI_FONT) : null;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "sports-controls-"));
-const browser = spawn(process.env.BROWSER_PATH || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", [
+const browser = spawn(browserPath, [
   "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
   "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
-], { windowsHide: true, stdio: "ignore" });
+], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+let browserError, browserExit, browserStderr = "";
+browser.on("error", error => { browserError = error; });
+browser.on("exit", (code, signal) => { browserExit = { code, signal }; });
+browser.stderr.on("data", chunk => { browserStderr = (browserStderr + chunk).slice(-4000); });
 let socket;
 
 // Synthetic school/Vue adapter. No school request, credentials, GPS or production map is used.
 function setupSchool(options) {
   document.head.insertAdjacentHTML("beforeend", `<style>
     html,body{margin:0;font:16px sans-serif} uni-app,uni-page-body,uni-page-head{display:block}
+    ${options.font ? '@font-face{font-family:DzhzFixture;src:url("/__dzhz-fixture-font")}html,body{font-family:DzhzFixture,sans-serif}' : ""}
     .runing{height:100vh}.runing-map{position:absolute;inset:44px 0 0;background:#b4d7c9}
     uni-map{display:block;height:100%}.runing-state{position:absolute;top:44px;left:10px;right:10px;padding:20px;background:white}
     .runing-handle{position:absolute;bottom:10px;left:10px;right:10px}
@@ -48,6 +54,7 @@ function setupSchool(options) {
     <button class="runing-handle__nav location"><img src="icon-run-dingwei.png" alt="定位"></button>
     <div class="runing-modal-pass u-model"><p class="rule-content">里程至少 2 公里，打卡 2 次</p><button class="modal-btn modal_green">我知道了</button></div>
     </div></uni-page-body></uni-app>`;
+  if (!options.home) document.querySelector(".run__start-btn").remove();
   window.audit = { frames: 0, intervals: 0, timers: new Map() };
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = callback => { audit.frames++; return raf(callback); };
@@ -106,25 +113,32 @@ function setupSchool(options) {
   document.querySelector("uni-app").__vue__ = { $store: { state: store } };
   window.getCurrentPages = () => [{ $vm: vm }];
   window.mapCalls = []; window.mapStatus = []; window.mapStyles = []; window.currentMapStyle = "amap://styles/custom";
+  window.originalMapStatus = { dragEnable: false, zoomEnable: false, doubleClickZoom: true, touchZoom: false, rotateEnable: true, pitchEnable: true };
+  window.currentMapStatus = { ...originalMapStatus };
   window.toasts = []; window.reLaunchCalls = [];
   window.originalClicks = 0; window.marker = 1;
+  window.schoolLocateClicks = 0;
   document.querySelector(".original-locate").onclick = () => originalClicks++;
   document.querySelector(".original-refresh").onclick = () => originalClicks++;
+  document.querySelector(".location").onclick = () => schoolLocateClicks++;
   document.querySelector(".modal_green").onclick = () => { vm.showPassSetting = false; };
   document.querySelector(".runing-handle__tips-icon").onclick = () => { vm.showTips = false; };
   window.mapComponent = { _map: options.noMap ? null : {
     getMapStyle: () => currentMapStyle,
     setMapStyle: value => { currentMapStyle = value; mapStyles.push(value); },
-    setStatus: value => mapStatus.push(value),
+    getStatus: () => ({ ...currentMapStatus }),
+    setStatus: value => { Object.assign(currentMapStatus, value); mapStatus.push(value); },
     setZoomAndCenter: (...value) => mapCalls.push(value),
   } };
   document.querySelector("uni-map").__vue__ = mapComponent;
   window.uni = {
     showToast: value => toasts.push(value.title),
-    reLaunch: value => { reLaunchCalls.push(value.url); location.hash = value.url; },
+    reLaunch: value => { reLaunchCalls.push(value.url); document.querySelector(".run__start-btn")?.remove(); location.hash = value.url; },
   };
+  window.testNow = Date.parse("2026-12-03T04:00:00Z");
   window.Date = class extends Date {
-    getHours() { return 12; } getMinutes() { return 0; } getSeconds() { return 0; } getMilliseconds() { return 0; }
+    constructor(...args) { super(...(args.length ? args : [testNow])); }
+    static now() { return testNow; }
   };
   flush();
 }
@@ -161,11 +175,12 @@ function renderSchoolStage(stage) {
 try {
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {
+    if (browserError || browserExit) throw new Error(`Browser could not start: ${browserPath}\n${browserError?.message || JSON.stringify(browserExit)}\n${browserStderr}`);
     const file = path.join(profile, "DevToolsActivePort");
     if (fs.existsSync(file)) { port = Number(fs.readFileSync(file, "utf8").split("\n")[0]); break; }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  assert.ok(port, "Browser started");
+  assert.ok(port, `Browser did not expose its local debugging port: ${browserPath}\n${browserStderr}`);
   const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
   socket = new WebSocket(targets.find(target => target.type === "page").webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -181,13 +196,14 @@ try {
     const message = JSON.parse(data);
     if (message.method === "Fetch.requestPaused") {
       const icon = message.params.request.url.includes("icon-run-");
+      const font = fixtureFont && message.params.request.url.endsWith("/__dzhz-fixture-font");
       const content = icon
         ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#6B7280" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>'
         : '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><uni-page-body>School page</uni-page-body></body></html>';
       void call("Fetch.fulfillRequest", {
         requestId: message.params.requestId, responseCode: 200,
-        responseHeaders: [{ name: "Content-Type", value: icon ? "image/svg+xml" : "text/html; charset=utf-8" }],
-        body: Buffer.from(content).toString("base64"),
+        responseHeaders: [{ name: "Content-Type", value: font ? "font/ttf" : icon ? "image/svg+xml" : "text/html; charset=utf-8" }],
+        body: Buffer.from(font ? fixtureFont : content).toString("base64"),
       });
       return;
     }
@@ -211,7 +227,9 @@ try {
   const fresh = async (options = {}) => {
     await call("Page.navigate", { url: `${schoolUrl}?fixture=${++caseId}#${options.home ? "/pages/run/index" : "/pages_run/runing"}` });
     await until(`location.search==='?fixture=${caseId}'&&!!document.querySelector('uni-page-body')`, "Fixture loaded");
-    await evaluate(`(${setupSchool})(${JSON.stringify(options)})`);
+    await evaluate(`(${setupSchool})(${JSON.stringify({ ...options, font: !!fixtureFont })})`);
+    await evaluate("document.body.offsetHeight;document.fonts.ready");
+    if (fixtureFont) assert.equal(await evaluate("document.fonts.check('16px DzhzFixture','中文')"), true, "The requested CJK test font loaded");
   };
   const inject = async (value = theme) => { assert.equal(await evaluate(script(value)), true); await wait(80); };
   const active = () => until("document.documentElement.getAttribute('data-dzhz-run-ui')==='running'", "Compatible running page enhanced");
@@ -243,7 +261,7 @@ try {
     const button=document.querySelector('.modal-btn'),style=getComputedStyle(button),box=button.getBoundingClientRect();
     const range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect();
     return style.display==='flex'&&style.alignItems==='center'&&style.justifyContent==='center'&&
-      style.whiteSpace==='nowrap'&&parseFloat(style.fontSize)>=14&&box.height>=48&&
+      style.whiteSpace==='normal'&&parseFloat(style.fontSize)>=14&&box.height>=48&&
       Math.abs((text.left+text.right-box.left-box.right)/2)<1&&
       Math.abs((text.top+text.bottom-box.top-box.bottom)/2)<1;
   })()`), true, "The dialog button text is centered at a readable size");
@@ -251,7 +269,7 @@ try {
     const boxes=['.dzhz-run-locate','.runing-handle__btn','.dzhz-run-refresh'].map(selector=>document.querySelector(selector).getBoundingClientRect());
     return boxes.every(box=>box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight)&&
       boxes[0].right<=boxes[1].left&&boxes[1].right<=boxes[2].left;
-  })()`), true, "Replacement controls fit the mobile viewport without overlap");
+  })()`), true, `Replacement controls fit the mobile viewport without overlap: ${JSON.stringify(await evaluate("['.runing','.runing-handle','.dzhz-run-locate','.runing-handle__btn','.dzhz-run-refresh'].map(selector=>({selector,...document.querySelector(selector).getBoundingClientRect().toJSON()}))"))}`);
   await capture("plugin-lifecycle-light-synthetic");
   await inject({ ...theme, foreground: "#ECEEF2", dark: true });
   assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"]);
@@ -260,6 +278,32 @@ try {
   await capture("plugin-lifecycle-dark-synthetic");
   assert.ok(await evaluate("document.querySelector('#dzhz-window-hint').textContent.includes('06:00–08:00')"));
   assert.ok(await evaluate("document.querySelector('#dzhz-window-hint').textContent.includes('13:00–15:00')"));
+  assert.equal(await evaluate("/不计成绩|记为自由跑/.test(document.querySelector('#dzhz-window-hint').textContent)"), false, "A time hint cannot predict the school's scoring decision");
+  await call("Emulation.setTimezoneOverride", { timezoneId: "America/Los_Angeles" });
+  await evaluate("store.map.mapInfo.config.week_time=['1'];store.map.mapInfo.config.run_end_time='2026-12-01'");
+  await until("document.querySelector('#dzhz-window-hint')?.textContent.includes('北京时间')", "Hint uses school time even on a device in another timezone");
+  const setTime = async instant => {
+    await evaluate(`testNow=Date.parse(${JSON.stringify(instant)});document.querySelector('.runing-state').appendChild(document.createTextNode(''))`);
+    await wait(80);
+  };
+  await setTime("2026-12-02T22:00:00Z");
+  assert.equal(await evaluate("!!document.querySelector('#dzhz-window-hint')"), false, "The beginning of a listed window is included");
+  await setTime("2026-12-03T00:00:00Z");
+  assert.equal(await evaluate("!!document.querySelector('#dzhz-window-hint')"), true, "The end of a listed window is excluded");
+  await evaluate("store.map.mapInfo.config.time_rule_arr=[{start_time:82800,end_time:3600}]");
+  await setTime("2026-12-02T16:30:00Z");
+  assert.equal(await evaluate("!!document.querySelector('#dzhz-window-hint')"), false, "A midnight-spanning window includes the following morning");
+  await setTime("2026-12-02T17:00:00Z");
+  assert.equal(await evaluate("!!document.querySelector('#dzhz-window-hint')"), true);
+  for (const invalid of [null, { start_time: null, end_time: 1 }, { start_time: "", end_time: 1 },
+    { start_time: 100, end_time: 100 }, { start_time: 0, end_time: 90000 }, { start_time: "06:00", end_time: 28800 }]) {
+    await evaluate(`store.map.mapInfo.config.time_rule_arr=[{start_time:21600,end_time:28800},${JSON.stringify(invalid)}]`);
+    await until("!document.querySelector('#dzhz-window-hint')", "Incomplete rules must not produce a partial time warning");
+  }
+  await evaluate("store.map.mapInfo.config.time_rule_arr=[{start_time:21600,end_time:28800,min_distance:2},{start_time:46800,end_time:54000,min_distance:2}]");
+  await evaluate("delete store.map.mapInfo.config.week_time;delete store.map.mapInfo.config.run_end_time");
+  await setTime("2026-12-03T04:00:00Z");
+  await call("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
   await evaluate("document.querySelector('.dzhz-run-locate').click()");
   assert.deepEqual(await evaluate("mapCalls"), [[17, [108.98, 34.25]]]);
   assert.equal(await evaluate("mapStatus[0].dragEnable&&mapStatus[0].touchZoom&&!mapStatus[0].doubleClickZoom"), true);
@@ -336,6 +380,8 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('.dzhz-run-control').length"), 0);
   assert.equal(await evaluate("schoolWatchers.size"), 0);
   assert.equal(await evaluate("audit.timers.size"), 0);
+  assert.deepEqual(await evaluate("currentMapStatus"), await evaluate("originalMapStatus"), "Leaving the page restores every changed map gesture option");
+  assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Leaving the page restores its original map style");
   await evaluate("location.hash='/pages_run/runing'");
   await active();
   await evaluate("document.querySelector('.runing-handle__btn').className='school-new-start'");
@@ -373,7 +419,6 @@ try {
     .modal .u-model__footer .u-model__footer__button{min-width:100px;height:35px;border:1px solid #18c183;background:#18c183;color:#fff!important}
     .modal .u-model__footer .u-model__footer__button:nth-child(1){background:#fff;color:#18c183!important}
   </style>`)});
-    document.querySelector('.run__start-btn').remove();
     document.querySelector('.runing-state').innerHTML='<uni-view class="runing-state__item"><uni-view class="runing-state__num">00′00″</uni-view><uni-view class="runing-state__label">平均配速</uni-view></uni-view><uni-view class="runing-state__item"><uni-view class="runing-state__num">00:00:02</uni-view><uni-view class="runing-state__label">用时</uni-view></uni-view><uni-view class="runing-state__item"><uni-view class="runing-state__num">00.0</uni-view><uni-view class="runing-state__label">公里数</uni-view></uni-view>';
     const info=document.querySelector('.runing-handle__info');
     info.innerHTML='<uni-view class="runing-handle__item"><uni-view class="runing-handle__item-label">测试打卡点（距你720米）</uni-view><uni-view class="runing-handle__item-pass">未打卡</uni-view></uni-view>';
@@ -454,6 +499,49 @@ try {
   }
   assert.equal(await evaluate("themeLosses"), 0, "State transitions never remove/reapply the theme");
   await evaluate("stageObserver.disconnect()");
+  for (const viewport of [{ width: 320, height: 480 }, { width: 640, height: 360 }]) {
+    await call("Emulation.setDeviceMetricsOverride", { ...viewport, deviceScaleFactor: 1, mobile: true });
+    for (const dark of [false, true]) {
+      await inject({ ...theme, foreground: dark ? "#ECEEF2" : theme.foreground, dark });
+      await evaluate(`document.documentElement.style.fontSize='32px';
+        renderStage(3);
+        document.querySelector('.runing-handle__item-label').textContent='这是一个很长的学校打卡点名称用于检查大字体下是否完整显示和换行';
+        document.querySelector('[data-school-action=STOP]').textContent='确认结束本次跑步';
+        document.querySelector('[data-school-action=RESTART]').textContent='继续本次跑步';`);
+      await wait(100);
+      assert.equal(await evaluate(`(()=>{
+        const header=document.querySelector('.runing-state').getBoundingClientRect();
+        const panel=document.querySelector('.runing-handle'),box=panel.getBoundingClientRect();
+        return header.bottom<=box.top&&box.bottom<=innerHeight-9&&box.left>=0&&box.right<=innerWidth&&
+          document.documentElement.scrollWidth<=innerWidth&&panel.scrollHeight>=panel.clientHeight;
+      })()`), true, "Large text and a short viewport preserve separate header and scrollable controls");
+      await evaluate("document.querySelector('[data-school-action=RESTART]').scrollIntoView({block:'nearest'})");
+      assert.equal(await evaluate(controlsFit), true, "Both paused actions remain reachable on a short screen");
+      assert.equal(await evaluate(`[...document.querySelectorAll('.runing-handle__btn')].every(button=>{
+        const range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect(),box=button.getBoundingClientRect();
+        return text.left>=box.left&&text.right<=box.right&&text.top>=box.top&&text.bottom<=box.bottom&&parseFloat(getComputedStyle(button).fontSize)===32;
+      })`), true, "Large button labels wrap inside their own growing controls");
+      await capture(`plugin-large-text-${viewport.width}x${viewport.height}-${dark ? "dark" : "light"}`);
+      await evaluate(`document.body.insertAdjacentHTML('beforeend','<uni-view class="u-mode-center-box fixture-confirm"><uni-view class="u-model"><uni-view class="modal-container"><uni-view class="modal-content">本次跑步距离过短，请确认是否结束</uni-view><uni-view class="modal-btns"><uni-view class="modal-btn modal-btn--default">确认结束本次跑步</uni-view><uni-view class="modal-btn modal-btn--primary">继续本次跑步</uni-view></uni-view></uni-view></uni-view></uni-view>')`);
+      assert.equal(await evaluate(`[...document.querySelectorAll('.fixture-confirm .modal-btn')].every(button=>{
+        const range=document.createRange();range.selectNodeContents(button);const text=range.getBoundingClientRect(),box=button.getBoundingClientRect();
+        return text.left>=box.left&&text.right<=box.right&&text.top>=box.top&&text.bottom<=box.bottom;
+      })`), true, "Large dialog labels wrap without clipping");
+      await capture(`plugin-large-dialog-${viewport.width}x${viewport.height}-${dark ? "dark" : "light"}`);
+      await evaluate("document.querySelector('.fixture-confirm').remove()");
+    }
+  }
+  await evaluate("document.documentElement.style.fontSize='';renderStage(1)");
+  await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await call("Emulation.setSafeAreaInsetsOverride", { insets: { top: 20, bottom: 34, left: 12, right: 16 } });
+  await wait(80);
+  assert.equal(await evaluate(`(()=>{
+    const header=document.querySelector('.runing-state').getBoundingClientRect();
+    const panel=document.querySelector('.runing-handle').getBoundingClientRect();
+    return header.top>=20&&panel.bottom<=innerHeight-34&&panel.left>=12&&panel.right<=innerWidth-16;
+  })()`), true, "Header and controls respect all four safe area insets");
+  await capture("plugin-safe-area");
+  await call("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, bottom: 0, left: 0, right: 0 } });
   await evaluate("document.querySelector('.standards').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
   await until("vm.showPassSetting&&!vm.showTips", "School standards entry works from keyboard without restoring tips");
   await evaluate("vm.btnState='unknown'");
@@ -478,16 +566,50 @@ try {
   await evaluate("mapComponent._map={setZoom:value=>mapCalls.push(['zoom',value])};vm.mapCtx.moveToLocation=value=>mapCalls.push(['move',value.latitude,value.longitude]);document.querySelector('.dzhz-run-locate').click()");
   assert.deepEqual(await evaluate("mapCalls.slice(-2)"), [["zoom", 17], ["move", 34.26, 108.99]]);
   await evaluate("mapComponent._map={setZoomAndCenter:()=>{throw new Error('synthetic SDK failure')}};document.querySelector('.dzhz-run-locate').click()");
-  await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "SDK exceptions restore school controls");
+  await until("!document.querySelector('.dzhz-run-locate')", "SDK exceptions restore just the school location control");
+  assert.equal(await evaluate("document.documentElement.getAttribute('data-dzhz-run-ui')"), "running", "Location failures preserve theme and reminders");
+  assert.equal(await evaluate("!!document.querySelector('.dzhz-run-refresh')"), true, "Unrelated idle refresh remains available");
   assert.ok(await evaluate("toasts.some(value=>value.includes('地图暂不可用'))"));
   assert.notEqual(await evaluate("getComputedStyle(document.querySelector('.original-locate')).display"), "none");
+  await evaluate("mapComponent._map={setZoomAndCenter:(...args)=>mapCalls.push(args)};document.querySelector('.runing-state').appendChild(document.createTextNode(''))");
+  await until("!!document.querySelector('.dzhz-run-locate')", "A replacement compatible map restores the extension location control");
+  await evaluate("document.querySelector('.dzhz-run-locate').click()");
+  assert.deepEqual(await evaluate("mapCalls.at(-1)"), [17, [108.99, 34.26]], "The recovered control uses the current school coordinates");
 
   await fresh(); await inject(); await active();
   await evaluate("mapComponent._map={setZoom:()=>{}};document.querySelector('.runing-state').appendChild(document.createElement('p'))");
-  await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "A map without centering support preserves original controls");
-  assert.notEqual(await evaluate("getComputedStyle(document.querySelector('.original-refresh')).display"), "none");
-  await evaluate("document.querySelector('.original-refresh').click()");
+  await until("!document.querySelector('.dzhz-run-locate')", "A map without centering support preserves original location control");
+  assert.equal(await evaluate("document.documentElement.getAttribute('data-dzhz-run-ui')"), "running");
+  assert.notEqual(await evaluate("getComputedStyle(document.querySelector('.original-locate')).display"), "none");
+  await evaluate("document.querySelector('.original-locate').click()");
   assert.equal(await evaluate("originalClicks"), 1);
+
+  for (const stage of [2, 3]) {
+    await fresh(); await inject(); await active();
+    await evaluate(`(${renderSchoolStage})(${stage})`);
+    await until("!!document.querySelector('.dzhz-run-locate')&&!document.querySelector('.original-locate')", "Running and paused pages have no native bottom location icon");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.location')).display"), "none");
+    await evaluate("mapComponent._map={setZoomAndCenter:()=>{throw new Error('location unavailable')}};document.querySelector('.dzhz-run-locate').click()");
+    await until("!document.querySelector('.dzhz-run-locate')&&getComputedStyle(document.querySelector('.location')).display!=='none'", "A failed extension location restores the school floating entry");
+    await evaluate("document.querySelector('.location').click()");
+    assert.equal(await evaluate("schoolLocateClicks"), 1, "The restored floating entry retains its school click handler");
+    assert.equal(await evaluate("vm.isStart&&vm.runTime===2"), true, "Location fallback cannot change the ongoing run");
+    assert.equal(await evaluate("document.documentElement.getAttribute('data-dzhz-run-ui')"), "running");
+    await evaluate("mapComponent._map={setZoomAndCenter:()=>{}};document.querySelector('.runing-state').appendChild(document.createTextNode(''))");
+    await until("!!document.querySelector('.dzhz-run-locate')&&getComputedStyle(document.querySelector('.location')).display==='none'", "A recovered map removes the duplicate native entry again");
+  }
+
+  for (const getter of ["undefined", "()=>''", "()=>{throw new Error('style unreadable')}"]) {
+    await fresh();
+    await evaluate(`mapComponent._map.getMapStyle=${getter}`);
+    await inject({ ...theme, dark: true }); await active();
+    assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Unknown original map styles must not be overwritten");
+    assert.deepEqual(await evaluate("mapStyles"), [], "Missing, empty and throwing style getters cannot guess an original style");
+    await evaluate("mapComponent._map.getMapStyle=()=>currentMapStyle;document.querySelector('.runing-state').appendChild(document.createTextNode(''))");
+    await until("currentMapStyle==='amap://styles/dark'", "A readable original style allows deferred map theming");
+    await evaluate("window.__dzhzRunUi.destroy()");
+    assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Deferred theming restores the actual original style");
+  }
 
   await fresh(); await inject(); await active();
   await evaluate("mapComponent._map={setZoom:()=>{}};vm.mapCtx.moveToLocation=options=>{window.lateFailure=options.fail};document.querySelector('.dzhz-run-locate').click();location.hash='/pages/run/rules'");
@@ -504,7 +626,8 @@ try {
   assert.equal(await evaluate("document.documentElement.getAttribute('data-dzhz-run-ui')"), "running", "A stale camera failure cannot tear down a newer request");
   assert.deepEqual(await evaluate("toasts"), []);
   await evaluate("locateFailures[1]()");
-  await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "The current camera failure still restores school controls");
+  await until("!document.querySelector('.dzhz-run-locate')", "The current camera failure restores just the school location control");
+  assert.equal(await evaluate("document.documentElement.getAttribute('data-dzhz-run-ui')"), "running");
   assert.ok(await evaluate("toasts.some(value=>value.includes('定位未完成'))"));
 
   await fresh({ noMap: true }); await inject(); await active();
@@ -543,6 +666,34 @@ try {
   assert.equal(await evaluate("document.documentElement.hasAttribute('data-dzhz-run-ui')"), false);
 
   await fresh(); await inject(); await active();
+  await evaluate(`window.previousMap=mapComponent._map;
+    window.optionOriginal={draggable:false,disableDoubleClickZoom:false,gestureHandling:'cooperative'};
+    window.optionCurrent={...optionOriginal};
+    mapComponent._map={get:key=>optionCurrent[key],setOptions:value=>Object.assign(optionCurrent,value),setZoomAndCenter:()=>{}};
+    document.querySelector('.runing-state').appendChild(document.createTextNode(''));`);
+  await until("optionCurrent.gestureHandling==='greedy'", "Maps with readable options can opt into plugin gestures");
+  assert.deepEqual(await evaluate("currentMapStatus"), await evaluate("originalMapStatus"), "Replacing a map restores the previous instance's gestures");
+  assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Replacing a map without style support restores the previous style");
+  await evaluate("location.hash='/pages/run/rules'");
+  await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "Leaving a map with setOptions restores options");
+  assert.deepEqual(await evaluate("optionCurrent"), await evaluate("optionOriginal"));
+
+  await fresh();
+  await evaluate("window.unsafeWrites=0;mapComponent._map={setStatus:()=>unsafeWrites++,setZoomAndCenter:()=>{}}");
+  await inject(); await active();
+  assert.equal(await evaluate("unsafeWrites"), 0, "Gesture setters without readable original state must not be changed");
+  await evaluate("window.__dzhzRunUi.destroy()");
+  assert.equal(await evaluate("unsafeWrites"), 0);
+
+  await fresh();
+  await evaluate(`window.partialStatus={...originalMapStatus};window.partialWrites=0;
+    mapComponent._map={getStatus:()=>({...partialStatus}),setZoomAndCenter:()=>{},
+      setStatus:value=>{Object.assign(partialStatus,value);if(++partialWrites===1)throw new Error('partial SDK write')}};
+  `);
+  await inject(); await active();
+  assert.deepEqual(await evaluate("partialStatus"), await evaluate("originalMapStatus"), "A partially failing SDK setter restores the saved original settings");
+
+  await fresh(); await inject(); await active();
   await evaluate("vm.point={latitude:999,longitude:108.98};document.querySelector('.dzhz-run-locate').click()");
   await until("toasts.length>0", "Invalid coordinates receive bounded failure feedback", 5000);
   assert.ok(await evaluate("toasts[0].includes('有效位置')"));
@@ -556,10 +707,19 @@ try {
   await fresh();
   assert.equal(await evaluate("!!document.querySelector('#dzhz-run-theme,.dzhz-run-control')"), false, "Disabled extension never changes the page");
   assert.notEqual(await evaluate("getComputedStyle(document.querySelector('.runing-modal-pass')).display"), "none");
-  console.log("PASS: school permission/idle/running/paused controls and finish dialogs, both themes at 320/390/768px; fallback, location, lifecycle and reminder protections.");
+  console.log("PASS: school run states and dialogs, both themes at 320/390/768px, large text/short screens/safe areas; China-time hints, isolated location fallback, map restoration, lifecycle and reminders.");
   await call("Browser.close");
 } finally {
   socket?.close();
-  browser.kill();
-  // Keep the isolated temporary profile until the browser exits.
+  if (!browserExit && !browserError) {
+    await new Promise(resolve => {
+      const timer = setTimeout(() => { browser.kill("SIGKILL"); resolve(); }, 5000);
+      browser.once("exit", () => { clearTimeout(timer); resolve(); });
+      browser.kill();
+    });
+  }
+  if (browserExit || browserError) {
+    assert.equal(path.dirname(path.resolve(profile)), path.resolve(os.tmpdir()), "Only remove the isolated browser profile");
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
