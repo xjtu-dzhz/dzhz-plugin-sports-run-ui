@@ -20,12 +20,20 @@ jobs:
     name: plugin-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      SPORTS_RUN_UI_REPORT_DIR: ${{ runner.temp }}/sports-run-ui-report
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Validate GitHub Actions workflow
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --retry 3 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/check.yml
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
@@ -43,13 +51,15 @@ jobs:
         shell: pwsh
         run: ./tests/package-check.ps1
       - name: Run browser regression
+        env:
+          SPORTS_RUN_UI_REPORT_DIR: ${{ runner.temp }}/sports-run-ui-report
         run: node tests/sports-run-controls-check.mjs
       - name: Save synthetic screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sports-run-ui-linux
-          path: ${{ env.SPORTS_RUN_UI_REPORT_DIR }}
+          path: ${{ runner.temp }}/sports-run-ui-report
           if-no-files-found: ignore
           retention-days: 7
 
