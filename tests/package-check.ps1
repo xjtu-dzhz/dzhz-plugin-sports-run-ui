@@ -63,9 +63,12 @@ try {
     if ($IsLinux) {
         $packageHash = (Get-FileHash -LiteralPath 'test-plugin.zip').Hash
         $PSNativeCommandUseErrorActionPreference = $false
+        $previousExitCode = $global:LASTEXITCODE
         # Force a real write failure after ZIP creation, without touching release keys.
         & prlimit --core=0:0 --fsize=1024:1024 -- (Join-Path $PSHOME 'pwsh') -NoProfile -File $builder -KeyFile (Join-Path $testRoot 'test-key.pk8') -OutputZip (Join-Path $testRoot 'test-plugin.zip') *> $null
-        Assert-Check ($LASTEXITCODE -ne 0) 'The bounded file size did not interrupt the build'
+        $limitedExitCode = $LASTEXITCODE
+        $global:LASTEXITCODE = $previousExitCode
+        Assert-Check ($limitedExitCode -ne 0) 'The bounded file size did not interrupt the build'
         Assert-Check ((Get-FileHash -LiteralPath 'test-plugin.zip').Hash -eq $packageHash) 'An interrupted build damaged the previous ZIP'
         Assert-Check ((Get-FileHash -LiteralPath 'test-key.pk8').Hash -eq $keyHash) 'An interrupted build changed the signing key'
     }

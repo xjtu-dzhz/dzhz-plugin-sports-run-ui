@@ -19,7 +19,7 @@ const browser = spawn(browserPath, [
   "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
   "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
 ], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-let browserError, browserExit, browserStderr = "";
+let browserError, browserExit, browserStderr = "", closingBrowser = false;
 browser.on("error", error => { browserError = error; });
 browser.on("exit", (code, signal) => { browserExit = { code, signal }; });
 browser.stderr.on("data", chunk => { browserStderr = (browserStderr + chunk).slice(-4000); });
@@ -239,6 +239,21 @@ try {
     const image = await call("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(process.env.SPORTS_RUN_UI_REPORT_DIR, `${name}.png`), Buffer.from(image.data, "base64"));
   };
+  const checkLongPressTarget = async () => {
+    const points = await evaluate(`(()=>{
+      const button=document.querySelector('.runing-handle__btn-label').parentElement,box=button.getBoundingClientRect();
+      return [box.top+2,(box.top+box.bottom)/2,box.bottom-2].map(y=>{
+        const x=(box.left+box.right)/2,target=document.elementFromPoint(x,y);
+        return {x,y,label:!!target?.closest('.runing-handle__btn-label')};
+      });
+    })()`);
+    assert.ok(points.every(point => point.label), "The full visible pause button must hit the school long-press label");
+    for (const { x, y } of points) {
+      await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      assert.deepEqual(await evaluate("schoolActions.slice(-2)"), ["HOLD_START", "HOLD_END"], "Real touch input reaches the school long-press handlers at every vertical position");
+    }
+  };
   await call("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 
@@ -455,6 +470,7 @@ try {
         if (stage === 2) {
           await evaluate(`(()=>{const hold=document.querySelector('.runing-handle__btn-label');hold.dispatchEvent(new Event('touchstart',{bubbles:true}));hold.dispatchEvent(new Event('touchend',{bubbles:true}));})()`);
           assert.deepEqual(await evaluate("schoolActions.slice(-2)"), ["HOLD_START", "HOLD_END"], "School long-press handlers survive");
+          await checkLongPressTarget();
           assert.equal(await evaluate("getComputedStyle(document.querySelector('.runing-handle__btn')).backgroundColor"), dark ? "rgb(48, 54, 64)" : "rgb(237, 241, 245)");
         }
         if (stage === 3) {
@@ -529,6 +545,11 @@ try {
       })`), true, "Large dialog labels wrap without clipping");
       await capture(`plugin-large-dialog-${viewport.width}x${viewport.height}-${dark ? "dark" : "light"}`);
       await evaluate("document.querySelector('.fixture-confirm').remove()");
+      await evaluate(`renderStage(2);
+        document.querySelector('.runing-handle__btn-label').textContent='长按暂停本次跑步';`);
+      await wait(80);
+      await evaluate("document.querySelector('.runing-handle__btn-label').scrollIntoView({block:'nearest'})");
+      await checkLongPressTarget();
     }
   }
   await evaluate("document.documentElement.style.fontSize='';renderStage(1)");
@@ -708,18 +729,25 @@ try {
   assert.equal(await evaluate("!!document.querySelector('#dzhz-run-theme,.dzhz-run-control')"), false, "Disabled extension never changes the page");
   assert.notEqual(await evaluate("getComputedStyle(document.querySelector('.runing-modal-pass')).display"), "none");
   console.log("PASS: school run states and dialogs, both themes at 320/390/768px, large text/short screens/safe areas; China-time hints, isolated location fallback, map restoration, lifecycle and reminders.");
+  closingBrowser = true;
   await call("Browser.close");
 } finally {
   socket?.close();
   if (!browserExit && !browserError) {
     await new Promise(resolve => {
-      const timer = setTimeout(() => { browser.kill("SIGKILL"); resolve(); }, 5000);
-      browser.once("exit", () => { clearTimeout(timer); resolve(); });
-      browser.kill();
+      const terminate = closingBrowser ? setTimeout(() => browser.kill(), 3000) : null;
+      const force = setTimeout(() => browser.kill("SIGKILL"), 5000);
+      const deadline = setTimeout(finish, 7000);
+      function finish() {
+        clearTimeout(terminate); clearTimeout(force); clearTimeout(deadline);
+        browser.removeListener("exit", finish); resolve();
+      }
+      browser.once("exit", finish);
+      if (!closingBrowser) browser.kill();
     });
   }
   if (browserExit || browserError) {
     assert.equal(path.dirname(path.resolve(profile)), path.resolve(os.tmpdir()), "Only remove the isolated browser profile");
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }

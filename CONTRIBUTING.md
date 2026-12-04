@@ -41,6 +41,8 @@
 3. 首次 PR 运行出 `gate` 检查后，在 GitHub 的 `Settings → Rules → Rulesets`
    为 `main` 启用必须通过 PR 合并、必须通过 `gate`、必须解决评审讨论、
    禁止强推和禁止删除。所需人工批准人数按维护者安排设置。
+   可导入 `.github/rulesets/main.json`，或由有权限的维护者通过 GitHub API 应用；
+   模板不要求额外人工批准人数，合并仍由维护者决定。
    新增工作流不会自动创建分支保护。
 4. 用一个代表性的 PR 验证：CI 有当前提交的 `gate`，CodeRabbit 有评审，
    Codex 有评审。必要时由维护者在 PR 中发送 `@codex review`
