@@ -44,6 +44,8 @@
    可导入 `.github/rulesets/main.json`，或由有权限的维护者通过 GitHub API 应用；
    模板不要求额外人工批准人数，合并仍由维护者决定。
    新增工作流不会自动创建分支保护。
+   `gate` 只证明当前 PR 中定义的检查已通过；维护者合并前仍需审查
+   `.github/workflows`、测试和评审规则的变更，防止检查被删减或绕过。
 4. 用一个代表性的 PR 验证：CI 有当前提交的 `gate`，CodeRabbit 有评审，
    Codex 有评审。必要时由维护者在 PR 中发送 `@codex review`
    或 `@coderabbitai full review`，确认机器人覆盖当前 HEAD。

@@ -52,6 +52,7 @@ jobs:
         run: ./tests/package-check.ps1
       - name: Run browser regression
         env:
+          BROWSER_PATH: /opt/google/chrome/chrome
           SPORTS_RUN_UI_REPORT_DIR: ${{ runner.temp }}/sports-run-ui-report
         run: node tests/sports-run-controls-check.mjs
       - name: Save synthetic screenshots

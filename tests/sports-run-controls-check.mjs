@@ -651,6 +651,18 @@ try {
   assert.equal(await evaluate("document.documentElement.getAttribute('data-dzhz-run-ui')"), "running");
   assert.ok(await evaluate("toasts.some(value=>value.includes('定位未完成'))"));
 
+  await fresh(); await inject(); await active();
+  await evaluate(`window.pendingMap={setZoom:()=>{}};
+    mapComponent._map=pendingMap;vm.mapCtx.moveToLocation=options=>{window.lateFailure=options.fail};
+    document.querySelector('.dzhz-run-locate').click();
+    delete pendingMap.setZoom;
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("!document.querySelector('.dzhz-run-locate')", "Loss of camera support returns positioning to the school");
+  await evaluate(`lateFailure();pendingMap.setZoom=()=>{};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("!!document.querySelector('.dzhz-run-locate')", "A retired failure cannot blacklist the recovered same map");
+  assert.deepEqual(await evaluate("toasts"), [], "School handoff retires outstanding extension callbacks");
+
   await fresh({ noMap: true }); await inject(); await active();
   await evaluate("document.querySelector('.dzhz-run-locate').click()");
   await until("toasts.length>0", "A missing SDK receives bounded failure feedback", 5000);
@@ -713,6 +725,35 @@ try {
   `);
   await inject(); await active();
   assert.deepEqual(await evaluate("partialStatus"), await evaluate("originalMapStatus"), "A partially failing SDK setter restores the saved original settings");
+
+  await fresh();
+  await evaluate(`window.partialStatus={...originalMapStatus};window.rejectRestore=true;window.replacementWrites=0;
+    mapComponent._map={getStatus:()=>({...partialStatus}),setZoomAndCenter:()=>{},
+      setStatus:value=>{Object.assign(partialStatus,value);throw new Error('partial write and compensation failure')}};
+    window.failedMap=mapComponent._map;`);
+  await inject(); await active();
+  await evaluate(`failedMap.setStatus=value=>{
+      if(rejectRestore)throw new Error('restore unavailable');
+      Object.assign(partialStatus,value);
+    };
+    mapComponent._map={getStatus:()=>({...originalMapStatus}),setZoomAndCenter:()=>{},setStatus:()=>replacementWrites++};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await wait(100);
+  assert.equal(await evaluate("replacementWrites"), 0, "A replacement map cannot overwrite the unrestored gesture snapshot");
+  await evaluate("rejectRestore=false;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+  await until("replacementWrites===1", "A later refresh retries restoration before modifying the replacement map");
+  assert.deepEqual(await evaluate("partialStatus"), await evaluate("originalMapStatus"), "A failed compensation keeps the actual original gesture settings");
+
+  await fresh(); await inject({ ...theme, dark: true }); await active();
+  await evaluate(`window.rejectStyleRestore=true;window.replacementStyles=[];window.oldStyleMap=mapComponent._map;
+    oldStyleMap.setMapStyle=value=>{if(rejectStyleRestore)throw new Error('restore unavailable');currentMapStyle=value};
+    mapComponent._map={setZoomAndCenter:()=>{},getMapStyle:()=>'replacement-original',setMapStyle:value=>replacementStyles.push(value)};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await wait(100);
+  assert.deepEqual(await evaluate("replacementStyles"), [], "Unrestored map styles cannot be replaced by a new snapshot");
+  await evaluate("rejectStyleRestore=false;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+  await until("replacementStyles.length===1", "A later refresh retries the original map style restoration");
+  assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom");
 
   await fresh(); await inject(); await active();
   await evaluate("vm.point={latitude:999,longitude:108.98};document.querySelector('.dzhz-run-locate').click()");

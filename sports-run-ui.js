@@ -149,7 +149,7 @@
     try{return map&&typeof map.getMapStyle==='function'?String(map.getMapStyle()||''):'';}catch(e){return '';}
   }
   function applyMapStyle(map,dark){
-    if(state.mapStyleMap&&state.mapStyleMap!==map)restoreMapStyle();
+    if(state.mapStyleMap&&state.mapStyleMap!==map&&!restoreMapStyle())return;
     if(!map||typeof map.setMapStyle!=='function')return;
     try{
       if(state.mapStyleMap!==map){
@@ -165,9 +165,10 @@
   function restoreMapStyle(){
     var map=state.mapStyleMap;
     if(map&&typeof map.setMapStyle==='function'&&state.mapStyleOriginal&&mapStyle(map)!==state.mapStyleOriginal){
-      try{map.setMapStyle(state.mapStyleOriginal);}catch(e){}
+      try{map.setMapStyle(state.mapStyleOriginal);}catch(e){return false;}
     }
     state.mapStyleMap=null;state.mapStyleOriginal='';
+    return true;
   }
   function canLocate(map){
     return !!map&&(typeof map.setZoomAndCenter==='function'||
@@ -175,14 +176,17 @@
       (typeof map.setCenter==='function'||state.vm&&state.vm.mapCtx&&typeof state.vm.mapCtx.moveToLocation==='function'));
   }
   function restoreMapGestures(){
-    var saved=state.mapGestures;state.mapGestures=null;state.map=null;
+    var saved=state.mapGestures;
     if(saved){
-      try{saved.map[saved.setter](saved.options);}catch(e){}
+      try{saved.map[saved.setter](saved.options);}catch(e){return false;}
     }
+    state.mapGestures=null;state.map=null;
+    return true;
   }
   function applyMapGestures(map){
     if(map===state.map)return;
-    restoreMapGestures();state.map=map;
+    if(!restoreMapGestures())return;
+    state.map=map;
     if(!map)return;
     var wanted,setter,read;
     if(typeof map.setStatus==='function'&&typeof map.getStatus==='function'){
@@ -248,7 +252,7 @@
           if(typeof map.setCenter==='function')map.setCenter([longitude,latitude]);
           else vm.mapCtx.moveToLocation({latitude:latitude,longitude:longitude,
             fail:function(){
-              if(!state.destroyed&&state.active&&generation===state.generation&&state.vm===vm&&requestId===state.locateRequest)
+              if(!state.destroyed&&state.active&&generation===state.generation&&state.vm===vm&&requestId===state.locateRequest&&map===mapFor(value))
                 failLocate('定位未完成，已停用扩展定位',map);
             }});
         }
@@ -324,7 +328,7 @@
       ensureButton(value.row,'locate','回到当前位置');
       if(value.originals[0])value.originals[0].setAttribute('data-dzhz-replaced','locate');
     }else{
-      stopLocate();
+      stopLocate();state.locateRequest++;
       if(locate)locate.remove();
       if(value.originals[0])value.originals[0].removeAttribute('data-dzhz-replaced');
     }
