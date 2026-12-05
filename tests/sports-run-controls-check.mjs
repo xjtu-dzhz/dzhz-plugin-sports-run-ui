@@ -250,9 +250,10 @@ try {
     })()`);
     assert.ok(points.every(point => point.label), "The full visible pause button must hit the school long-press label");
     for (const { x, y } of points) {
+      const before = await evaluate("schoolActions.length");
       await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      assert.deepEqual(await evaluate("schoolActions.slice(-2)"), ["HOLD_START", "HOLD_END"], "Real touch input reaches the school long-press handlers at every vertical position");
+      assert.deepEqual(await evaluate(`schoolActions.slice(${before})`), ["HOLD_START", "HOLD_END"], "Real touch input reaches the school long-press handlers at every vertical position");
     }
   };
   await call("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
