@@ -16,19 +16,16 @@
     frame:0,bootstrap:0,clock:0,locateTimer:0,attempt:0,landingAttempts:0,generation:0,
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
-    map:null,failedMap:null,mapGestures:null,pending:null,locateRequest:0,themeKey:'',dark:false,
-    mapStyleMap:null,mapStyleOriginal:'',mapStyleApplied:'',mapStylePending:'',
+    map:null,failedMap:null,gestureSnapshots:new Map(),pending:null,locateRequest:0,themeKey:'',dark:false,
+    styleSnapshots:new Map(),
     configKey:'',rulesText:'',tipsText:'',prompted:{},darkReaderWasEnabled:false
   };
   var recovery=window.__dzhzRunUiRecovery;
-  if(recovery&&recovery.version===1){
-    state.mapGestures=recovery.gestures;
-    if(recovery.style){
-      state.mapStyleMap=recovery.style.map;
-      state.mapStyleOriginal=recovery.style.original;
-      state.mapStyleApplied=recovery.style.applied;
-      state.mapStylePending=recovery.style.pending;
-    }
+  if(recovery&&(recovery.version===1||recovery.version===2)){
+    var gestures=recovery.version===1?(recovery.gestures?[recovery.gestures]:[]):recovery.gestures;
+    var styles=recovery.version===1?(recovery.style?[recovery.style]:[]):recovery.styles;
+    gestures.forEach(function(saved){state.gestureSnapshots.set(saved.map,saved);});
+    styles.forEach(function(saved){state.styleSnapshots.set(saved.map,saved);});
     delete window.__dzhzRunUiRecovery;
     recovery=null;
   }
@@ -160,80 +157,89 @@
   function mapStyle(map){
     try{return map&&typeof map.getMapStyle==='function'?String(map.getMapStyle()||''):'';}catch(e){return '';}
   }
-  function settleMapStyle(current){
+  function settleMapStyle(saved,current){
     if(!current)return false;
-    if(state.mapStylePending){
-      if(current===state.mapStylePending)state.mapStyleApplied=current;
-      else if(current!==state.mapStyleApplied&&current!==state.mapStyleOriginal)return false;
-      state.mapStylePending='';
+    if(saved.pending){
+      if(current===saved.pending)saved.applied=current;
+      else if(current!==saved.applied&&current!==saved.original)return false;
+      saved.pending='';
     }
     return true;
   }
   function applyMapStyle(map,dark){
-    if(state.mapStyleMap&&state.mapStyleMap!==map&&!restoreMapStyle())return;
+    restoreMapStyle(map);
     if(!map||typeof map.setMapStyle!=='function')return;
     try{
       var current=mapStyle(map);
       if(!current)return;
-      if(state.mapStyleMap!==map){
-        state.mapStyleMap=map;
-        state.mapStyleOriginal=current;
+      var saved=state.styleSnapshots.get(map);
+      if(!saved){
+        saved={map:map,original:current,applied:'',pending:''};
+        state.styleSnapshots.set(map,saved);
       }else{
-        if(!settleMapStyle(current))return;
-        if(current!==state.mapStyleApplied)state.mapStyleOriginal=current;
+        if(!settleMapStyle(saved,current))return;
+        if(current!==saved.applied)saved.original=current;
       }
       var wanted=dark?'amap://styles/dark':'amap://styles/normal';
       try{
         if(current!==wanted)map.setMapStyle(wanted);
-        state.mapStyleApplied=wanted;
+        saved.applied=wanted;
       }catch(e){
-        state.mapStylePending=wanted;
-        settleMapStyle(mapStyle(map));
+        saved.pending=wanted;
+        settleMapStyle(saved,mapStyle(map));
       }
     }catch(e){}
   }
-  function restoreMapStyle(){
-    var map=state.mapStyleMap;
-    if(map){
-      var current=mapStyle(map);
-      if(!settleMapStyle(current))return false;
-      if(current===state.mapStyleApplied&&current!==state.mapStyleOriginal){
-        if(typeof map.setMapStyle!=='function')return false;
-        try{map.setMapStyle(state.mapStyleOriginal);}catch(e){
-          if(mapStyle(map)!==state.mapStyleOriginal)return false;
-        }
+  function restoreStyleSnapshot(saved){
+    var map=saved.map,current=mapStyle(map);
+    if(!settleMapStyle(saved,current))return false;
+    if(current===saved.applied&&current!==saved.original){
+      if(typeof map.setMapStyle!=='function')return false;
+      try{map.setMapStyle(saved.original);}catch(e){
+        if(mapStyle(map)!==saved.original)return false;
       }
     }
-    state.mapStyleMap=null;state.mapStyleOriginal='';state.mapStyleApplied='';state.mapStylePending='';
     return true;
+  }
+  function restoreMapStyle(exceptMap){
+    state.styleSnapshots.forEach(function(saved,map){
+      if(map!==exceptMap&&restoreStyleSnapshot(saved))state.styleSnapshots.delete(map);
+    });
   }
   function canLocate(map){
     return !!map&&(typeof map.setZoomAndCenter==='function'||
       typeof map.setZoom==='function'&&
       (typeof map.setCenter==='function'||state.vm&&state.vm.mapCtx&&typeof state.vm.mapCtx.moveToLocation==='function'));
   }
-  function restoreMapGestures(){
-    var saved=state.mapGestures;
-    state.map=null;
-    if(saved){
-      try{
-        var options={},keys=Object.keys(saved.options);
-        for(var i=0;i<keys.length;i++){
-          var key=keys[i],current=saved.reader==='getStatus'?saved.map.getStatus()[key]:saved.map.get(key);
-          if(typeof current!==typeof saved.options[key])return false;
-          // Restore only values still owned by this extension.
-          if(current===saved.applied[key])options[key]=saved.options[key];
-        }
-        if(Object.keys(options).length)saved.map[saved.setter](options);
-      }catch(e){return false;}
-    }
-    state.mapGestures=null;
+  function restoreGestureSnapshot(saved){
+    try{
+      var options={},keys=Object.keys(saved.options);
+      for(var i=0;i<keys.length;i++){
+        var key=keys[i],current=saved.reader==='getStatus'?saved.map.getStatus()[key]:saved.map.get(key);
+        if(typeof current!==typeof saved.options[key])return false;
+        // Restore only values still owned by this extension.
+        if(current===saved.applied[key])options[key]=saved.options[key];
+      }
+      if(Object.keys(options).length)saved.map[saved.setter](options);
+    }catch(e){return false;}
     return true;
   }
+  function restoreMapGestures(exceptMap){
+    if(!exceptMap)state.map=null;
+    state.gestureSnapshots.forEach(function(saved,map){
+      if(map!==exceptMap&&restoreGestureSnapshot(saved))state.gestureSnapshots.delete(map);
+    });
+  }
   function applyMapGestures(map){
+    restoreMapGestures(map);
     if(map===state.map)return;
-    if(!restoreMapGestures())return;
+    state.map=null;
     if(!map)return;
+    var saved=state.gestureSnapshots.get(map);
+    if(saved){
+      if(!restoreGestureSnapshot(saved))return;
+      state.gestureSnapshots.delete(map);
+    }
     var wanted,setter,reader,read;
     if(typeof map.setStatus==='function'&&typeof map.getStatus==='function'){
       wanted={dragEnable:true,zoomEnable:true,doubleClickZoom:false,touchZoom:true,rotateEnable:false,pitchEnable:false};
@@ -252,11 +258,14 @@
       }
       // Save before mutation so even an SDK that partially throws can be restored.
       if(Object.keys(applied).length){
-        state.mapGestures={map:map,setter:setter,reader:reader,options:original,applied:applied};
+        state.gestureSnapshots.set(map,{map:map,setter:setter,reader:reader,options:original,applied:applied});
         map[setter](applied);
       }
       state.map=map;
-    }catch(e){restoreMapGestures();}
+    }catch(e){
+      var pending=state.gestureSnapshots.get(map);
+      if(pending&&restoreGestureSnapshot(pending))state.gestureSnapshots.delete(map);
+    }
   }
   function ensureButton(row,kind,label){
     var button=row.querySelector('.dzhz-run-'+kind);
@@ -574,11 +583,9 @@
   function destroy(){
     if(state.destroyed)return;
     pause();deactivate();state.destroyed=true;
-    if(state.mapGestures||state.mapStyleMap){
+    if(state.gestureSnapshots.size||state.styleSnapshots.size){
       // Keep only pending map snapshots; disabling must not leave background work.
-      window.__dzhzRunUiRecovery={version:1,gestures:state.mapGestures,style:state.mapStyleMap?{
-        map:state.mapStyleMap,original:state.mapStyleOriginal,applied:state.mapStyleApplied,pending:state.mapStylePending
-      }:null};
+      window.__dzhzRunUiRecovery={version:2,gestures:Array.from(state.gestureSnapshots.values()),styles:Array.from(state.styleSnapshots.values())};
     }
     document.removeEventListener('click',onClick,true);
     document.removeEventListener('keydown',onKey);

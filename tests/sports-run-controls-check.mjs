@@ -784,10 +784,11 @@ try {
     };
     mapComponent._map={getStatus:()=>({...originalMapStatus}),setZoomAndCenter:()=>{},setStatus:()=>replacementWrites++};
     document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
-  await wait(100);
-  assert.equal(await evaluate("replacementWrites"), 0, "A replacement map cannot overwrite the unrestored gesture snapshot");
+  await until("replacementWrites===1", "A healthy replacement can apply gestures while an old snapshot is pending");
+  assert.equal(await evaluate("partialStatus.dragEnable"), true, "The old map keeps its own unrestored snapshot");
   await evaluate("rejectRestore=false;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
-  await until("replacementWrites===1", "A later refresh retries restoration before modifying the replacement map");
+  await until("JSON.stringify(partialStatus)===JSON.stringify(originalMapStatus)", "A later refresh independently restores the old map");
+  assert.equal(await evaluate("replacementWrites"), 1, "Recovering the old map does not reconfigure the active replacement");
   assert.deepEqual(await evaluate("partialStatus"), await evaluate("originalMapStatus"), "A failed compensation keeps the actual original gesture settings");
 
   await fresh();
@@ -820,32 +821,34 @@ try {
   await evaluate(`rejectOptionsRestore=true;optionRestoreAttempts=0;
     mapComponent._map={setZoomAndCenter:()=>{},getStatus:()=>({...originalMapStatus}),setStatus:()=>replacementWrites++};
     document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
-  await until("optionRestoreAttempts>0", "An options snapshot remains pending after a failed restore");
+  await until("optionRestoreAttempts>0&&replacementWrites===1", "An old options snapshot does not block the replacement map");
   await evaluate(`optionCurrent.gestureHandling='none';rejectOptionsRestore=false;
     document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
-  await until("replacementWrites===1", "Pending restoration completes before accepting the replacement map");
+  await until("!optionCurrent.draggable&&!optionCurrent.disableDoubleClickZoom", "Pending restoration can complete independently of the replacement map");
   assert.deepEqual(await evaluate("optionCurrent"), { draggable: false, disableDoubleClickZoom: false, gestureHandling: "none" }, "A delayed gesture restore preserves school changes made while restoration was failing");
 
   await fresh(); await inject({ ...theme, dark: true }); await active();
-  await evaluate(`window.rejectStyleRestore=true;window.replacementStyles=[];window.oldStyleMap=mapComponent._map;
+  await evaluate(`window.rejectStyleRestore=true;window.replacementStyles=[];window.replacementStyle='replacement-original';window.oldStyleMap=mapComponent._map;
     oldStyleMap.setMapStyle=value=>{if(rejectStyleRestore)throw new Error('restore unavailable');currentMapStyle=value};
-    mapComponent._map={setZoomAndCenter:()=>{},getMapStyle:()=>'replacement-original',setMapStyle:value=>replacementStyles.push(value)};
+    mapComponent._map={setZoomAndCenter:()=>{},getMapStyle:()=>replacementStyle,setMapStyle:value=>{replacementStyle=value;replacementStyles.push(value)}};
     document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
-  await wait(100);
-  assert.deepEqual(await evaluate("replacementStyles"), [], "Unrestored map styles cannot be replaced by a new snapshot");
+  await until("replacementStyle==='amap://styles/dark'", "A healthy replacement can theme independently of the old map");
+  assert.equal(await evaluate("currentMapStyle"), "amap://styles/dark", "The old map retains its unrestored style snapshot");
   await evaluate("rejectStyleRestore=false;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
-  await until("replacementStyles.length===1", "A later refresh retries the original map style restoration");
+  await until("currentMapStyle==='amap://styles/custom'", "A later refresh independently retries the original map style restoration");
+  assert.equal(await evaluate("replacementStyles.length"), 1);
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom");
 
   await fresh(); await inject({ ...theme, dark: true }); await active();
-  await evaluate(`window.oldMap=mapComponent._map;window.oldRestoreWrites=0;window.replacementStyles=[];
+  await evaluate(`window.oldMap=mapComponent._map;window.oldRestoreWrites=0;window.replacementStyles=[];window.replacementStyle='replacement-original';
     oldMap.setMapStyle=()=>{oldRestoreWrites++;throw new Error('restore failed')};
-    mapComponent._map={setZoomAndCenter:()=>{},getMapStyle:()=>'replacement-original',setMapStyle:value=>replacementStyles.push(value)};
+    mapComponent._map={setZoomAndCenter:()=>{},getMapStyle:()=>replacementStyle,setMapStyle:value=>{replacementStyle=value;replacementStyles.push(value)}};
     document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
   await until("oldRestoreWrites>0", "Original style restoration is pending");
   const oldStyleWrites = await evaluate("oldRestoreWrites");
   await evaluate("currentMapStyle='school-new-style';document.querySelector('.runing-state').appendChild(document.createElement('p'))");
-  await until("replacementStyles.length===1", "A school style change releases the pending original snapshot");
+  await wait(80);
+  assert.equal(await evaluate("replacementStyles.length"), 1, "Releasing an old snapshot does not overwrite the healthy replacement's style");
   assert.equal(await evaluate("oldRestoreWrites"), oldStyleWrites, "A delayed restore cannot overwrite a newer school style");
   assert.equal(await evaluate("currentMapStyle"), "school-new-style");
 
@@ -913,9 +916,11 @@ try {
     };
     oldPlugin.destroy();`);
   assert.equal(await evaluate("!!window.__dzhzRunUi"), false);
-  assert.equal(await evaluate("!!window.__dzhzRunUiRecovery?.gestures&&!!window.__dzhzRunUiRecovery?.style"), true, "Terminal teardown retains failed snapshots for the next instance");
+  assert.equal(await evaluate("window.__dzhzRunUiRecovery?.gestures.length===1&&window.__dzhzRunUiRecovery?.styles.length===1"), true, "Terminal teardown retains failed snapshots for the next instance");
   assert.equal(await evaluate("audit.timers.size+schoolWatchers.size"), 0, "Disabled plugins leave no recovery polling or watchers");
-  await evaluate("rejectFinalRestore=false");
+  await evaluate(`const savedRecovery=window.__dzhzRunUiRecovery;
+    window.__dzhzRunUiRecovery={version:1,gestures:savedRecovery.gestures[0],style:savedRecovery.styles[0]};
+    rejectFinalRestore=false;`);
   await inject({ ...theme, dark: true }); await active();
   assert.equal(await evaluate("restoredBeforeReapply&&!window.__dzhzRunUiRecovery"), true, "Re-enabling consumes and restores pending gestures before capturing new originals");
   await evaluate("oldPlugin.destroy()");
@@ -924,6 +929,42 @@ try {
   assert.deepEqual(await evaluate("currentMapStatus"), await evaluate("originalMapStatus"), "Re-enabling cannot rebase the original gestures onto leftover plugin values");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Re-enabling retains the actual school style across a failed terminal restore");
   assert.equal(await evaluate("!!window.__dzhzRunUiRecovery"), false, "Successful restoration releases all retained snapshots");
+
+  await fresh(); await inject({ ...theme, dark: true }); await active();
+  await evaluate(`window.retiredMap=mapComponent._map;window.retiredReadable=false;
+    retiredMap.getStatus=()=>{if(!retiredReadable)throw new Error('retired map unreadable');return {...currentMapStatus}};
+    retiredMap.getMapStyle=()=>{if(!retiredReadable)throw new Error('retired map unreadable');return currentMapStyle};
+    window.healthyOriginal={...originalMapStatus};window.healthyStatus={...healthyOriginal};window.healthyStyle='healthy-original';
+    window.healthyMap={setZoomAndCenter:()=>{},getStatus:()=>({...healthyStatus}),setStatus:value=>Object.assign(healthyStatus,value),
+      getMapStyle:()=>healthyStyle,setMapStyle:value=>{healthyStyle=value}};
+    mapComponent._map=healthyMap;document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("healthyStatus.dragEnable&&healthyStyle==='amap://styles/dark'", "Unreadable retired maps cannot block a healthy replacement");
+  await evaluate("window.__dzhzRunUi.destroy()");
+  assert.deepEqual(await evaluate("healthyStatus"), await evaluate("healthyOriginal"), "Teardown restores healthy maps even while retired map recovery fails");
+  assert.equal(await evaluate("healthyStyle"), "healthy-original");
+  assert.equal(await evaluate("window.__dzhzRunUiRecovery.gestures[0].map===retiredMap&&window.__dzhzRunUiRecovery.styles[0].map===retiredMap"), true);
+  await inject({ ...theme, dark: true }); await active();
+  await until("healthyStatus.dragEnable&&healthyStyle==='amap://styles/dark'", "Re-enabling does not let a retired snapshot block the current healthy map");
+  await evaluate("retiredReadable=true;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+  await until("!currentMapStatus.dragEnable&&currentMapStyle==='amap://styles/custom'", "Retired records are still restored if the old map becomes readable later");
+  await evaluate("window.__dzhzRunUi.destroy()");
+  assert.equal(await evaluate("!!window.__dzhzRunUiRecovery"), false, "All recovered per-map snapshots are released");
+  assert.deepEqual(await evaluate("healthyStatus"), await evaluate("healthyOriginal"));
+  assert.equal(await evaluate("healthyStyle"), "healthy-original");
+
+  await fresh(); await inject({ ...theme, dark: true }); await active();
+  await evaluate(`window.retiredMap=mapComponent._map;
+    retiredMap.setMapStyle=value=>{currentMapStyle='sdk-intermediate-style';throw new Error('ambiguous write')};`);
+  await inject(theme);
+  await evaluate(`currentMapStyle='school-later-style';window.healthyStyle='healthy-original';window.healthyStatus={...originalMapStatus};
+    mapComponent._map={setZoomAndCenter:()=>{},getStatus:()=>({...healthyStatus}),setStatus:value=>Object.assign(healthyStatus,value),
+      getMapStyle:()=>healthyStyle,setMapStyle:value=>{healthyStyle=value}};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("healthyStatus.dragEnable&&healthyStyle==='amap://styles/normal'", "An ambiguous retired style cannot block a healthy map's independent snapshot");
+  assert.equal(await evaluate("currentMapStyle"), "school-later-style", "Retired recovery cannot overwrite a school style with uncertain ownership");
+  await evaluate("window.__dzhzRunUi.destroy()");
+  assert.equal(await evaluate("healthyStyle"), "healthy-original");
+  assert.equal(await evaluate("window.__dzhzRunUiRecovery.styles.length"), 1, "Only the unresolved retired style remains after healthy map teardown");
 
   await fresh(); await inject(); await active();
   await evaluate("vm.point={latitude:999,longitude:108.98};document.querySelector('.dzhz-run-locate').click()");
