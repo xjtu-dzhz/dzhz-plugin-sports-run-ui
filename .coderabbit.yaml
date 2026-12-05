@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-CN
+reviews:
+  profile: chill
+  high_level_summary: false
+  poem: false
+  auto_apply_labels: false
+  auto_assign_reviewers: false
+  fail_commit_status: true
+  auto_approvals:
+    enabled: true
+    allow_author_approval: false
+    approve_on_skipped_review: false
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+    drafts: false
+  path_instructions:
+    - path: sports-run-ui.js
+      instructions: >-
+        Prioritize behavioral regressions in the school-owned running page.
+        Preserve school start, pause, resume, finish and scoring behavior.
+        Check location-only fallback, stale callbacks, timer/listener cleanup,
+        restoration of map settings, and reminder invalidation when rules change.
+        Avoid formatting-only feedback.
+    - path: tests/**
+      instructions: >-
+        Keep fixtures representative of school DOM and event handling.
+        Distinguish simulated SDK assertions from real GPS, map gestures and scoring.
+        Browser requests must remain intercepted and temporary profiles/keys isolated.
+    - path: Build-Plugin.ps1
+      instructions: >-
+        Preserve the plugin identity and signing key for updates.
+        Check version/versionCode, exact signed manifest bytes, payload digests
+        and package contents. Never expose private keys or generate a new
+        release identity implicitly.
+    - path: .github/**
+      instructions: >-
+        Keep all CI on Linux with read-only repository permissions and disposable
+        test signing keys. The gate job must fail if required checks fail,
+        are cancelled or are skipped. Do not execute pull request code through
+        pull_request_target with elevated permissions or publish from PR checks.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns: [AGENTS.md]
