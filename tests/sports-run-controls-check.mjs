@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { resolveBrowser } from "./browser.mjs";
+import { resolveBrowser, stopBrowser } from "./browser.mjs";
 
 const sourceFile = new URL("../sports-run-ui.js", import.meta.url);
 assert.ok(fs.existsSync(sourceFile), "The independent repository's extension source exists");
@@ -174,7 +174,8 @@ function renderSchoolStage(stage) {
 
 try {
   let port;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  const browserReadyBy = Date.now() + 30_000;
+  while (Date.now() < browserReadyBy) {
     if (browserError || browserExit) throw new Error(`Browser could not start: ${browserPath}\n${browserError?.message || JSON.stringify(browserExit)}\n${browserStderr}`);
     const file = path.join(profile, "DevToolsActivePort");
     if (fs.existsSync(file)) { port = Number(fs.readFileSync(file, "utf8").split("\n")[0]); break; }
@@ -663,6 +664,18 @@ try {
   await until("!!document.querySelector('.dzhz-run-locate')", "A retired failure cannot blacklist the recovered same map");
   assert.deepEqual(await evaluate("toasts"), [], "School handoff retires outstanding extension callbacks");
 
+  await fresh(); await inject(); await active();
+  await evaluate(`mapComponent._map={setZoom:()=>{}};vm.mapCtx.moveToLocation=options=>{window.lateFailure=options.fail};
+    document.querySelector('.dzhz-run-locate').click();
+    document.querySelector('.runing-handle__btn').className='school-new-structure';`);
+  await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "Unknown DOM revokes the enhancement while a camera callback is outstanding");
+  await evaluate("document.querySelector('.school-new-structure').className='runing-handle__btn'");
+  await active();
+  await evaluate("lateFailure()");
+  await wait(80);
+  assert.equal(await evaluate("!!document.querySelector('.dzhz-run-locate')"), true, "An old failure cannot disable positioning after the same DOM, VM and map recover");
+  assert.deepEqual(await evaluate("toasts"), []);
+
   await fresh({ noMap: true }); await inject(); await active();
   await evaluate("document.querySelector('.dzhz-run-locate').click()");
   await until("toasts.length>0", "A missing SDK receives bounded failure feedback", 5000);
@@ -719,17 +732,49 @@ try {
   assert.equal(await evaluate("unsafeWrites"), 0);
 
   await fresh();
-  await evaluate(`window.partialStatus={...originalMapStatus};window.partialWrites=0;
+  await evaluate(`window.partialStatus={...originalMapStatus};window.partialWrites=0;window.compensated=false;
     mapComponent._map={getStatus:()=>({...partialStatus}),setZoomAndCenter:()=>{},
-      setStatus:value=>{Object.assign(partialStatus,value);if(++partialWrites===1)throw new Error('partial SDK write')}};
+      setStatus:value=>{
+        Object.assign(partialStatus,value);
+        if(++partialWrites===1)throw new Error('partial SDK write');
+        if(partialWrites===2)compensated=JSON.stringify(partialStatus)===JSON.stringify(originalMapStatus);
+      }};
   `);
   await inject(); await active();
-  assert.deepEqual(await evaluate("partialStatus"), await evaluate("originalMapStatus"), "A partially failing SDK setter restores the saved original settings");
+  await until("compensated&&partialWrites>=3&&partialStatus.dragEnable", "A partial write is compensated and the recovered same map can apply gestures again");
+
+  for (const failRead of [false, true]) {
+    await fresh();
+    await evaluate(`window.optionCurrent={draggable:false,disableDoubleClickZoom:false,gestureHandling:'cooperative'};
+      window.rejectOptions=true;window.optionWrites=0;
+      mapComponent._map={setZoomAndCenter:()=>{},
+        get:key=>{if(${failRead}&&rejectOptions)throw new Error('options unavailable');return optionCurrent[key]},
+        setOptions:value=>{
+          optionWrites++;Object.assign(optionCurrent,value);
+          if(!${failRead}&&rejectOptions&&optionWrites===1)throw new Error('initial options failure');
+        }};`);
+    await inject(); await active();
+    await evaluate("rejectOptions=false;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+    await until("optionCurrent.gestureHandling==='greedy'", "The same map retries after either a read or compensated options write failure");
+  }
 
   await fresh();
-  await evaluate(`window.partialStatus={...originalMapStatus};window.rejectRestore=true;window.replacementWrites=0;
+  await evaluate(`window.partialStatus={...originalMapStatus};window.gestureReady=false;window.partialWrites=0;window.compensated=false;
     mapComponent._map={getStatus:()=>({...partialStatus}),setZoomAndCenter:()=>{},
-      setStatus:value=>{Object.assign(partialStatus,value);throw new Error('partial write and compensation failure')}};
+      setStatus:value=>{
+        partialWrites++;
+        if(!gestureReady){if(partialWrites===1)partialStatus.dragEnable=value.dragEnable;throw new Error('SDK unavailable')}
+        Object.assign(partialStatus,value);
+        if(partialStatus.dragEnable===originalMapStatus.dragEnable)compensated=true;
+      }};`);
+  await inject(); await active();
+  await evaluate("gestureReady=true;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+  await until("compensated&&partialStatus.dragEnable&&partialStatus.touchZoom", "The same map first finishes failed compensation, then applies a fresh gesture snapshot");
+
+  await fresh();
+  await evaluate(`window.partialStatus={...originalMapStatus};window.rejectRestore=true;window.replacementWrites=0;window.initialWrite=true;
+    mapComponent._map={getStatus:()=>({...partialStatus}),setZoomAndCenter:()=>{},
+      setStatus:value=>{if(initialWrite){Object.assign(partialStatus,value);initialWrite=false}throw new Error('partial write and compensation failure')}};
     window.failedMap=mapComponent._map;`);
   await inject(); await active();
   await evaluate(`failedMap.setStatus=value=>{
@@ -744,6 +789,42 @@ try {
   await until("replacementWrites===1", "A later refresh retries restoration before modifying the replacement map");
   assert.deepEqual(await evaluate("partialStatus"), await evaluate("originalMapStatus"), "A failed compensation keeps the actual original gesture settings");
 
+  await fresh();
+  await evaluate("originalMapStatus.dragEnable=true;currentMapStatus.dragEnable=true");
+  await inject(); await active();
+  await evaluate("currentMapStatus.dragEnable=false;currentMapStatus.rotateEnable=true;location.hash='/pages/run/rules'");
+  await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "School gesture changes remain after teardown");
+  assert.equal(await evaluate("currentMapStatus.dragEnable"), false, "Teardown cannot write a gesture value the plugin never changed");
+  assert.equal(await evaluate("currentMapStatus.rotateEnable"), true, "A school overwrite relinquishes ownership of that gesture");
+  assert.equal(await evaluate("currentMapStatus.touchZoom"), false, "Gesture values still owned by the plugin are restored");
+
+  await fresh();
+  await evaluate(`window.optionCurrent={draggable:false,disableDoubleClickZoom:false,gestureHandling:'cooperative'};
+    mapComponent._map={setZoomAndCenter:()=>{},get:key=>optionCurrent[key],setOptions:value=>Object.assign(optionCurrent,value)};`);
+  await inject(); await active();
+  await evaluate("optionCurrent.gestureHandling='none';window.__dzhzRunUi.destroy()");
+  assert.equal(await evaluate("optionCurrent.gestureHandling"), "none", "Teardown preserves the school's newer nonboolean gesture option");
+  assert.equal(await evaluate("optionCurrent.disableDoubleClickZoom"), false, "Other owned options still return to their originals");
+
+  await fresh();
+  await evaluate(`window.optionCurrent={draggable:false,disableDoubleClickZoom:false,gestureHandling:'cooperative'};
+    window.rejectOptionsRestore=false;window.optionRestoreAttempts=0;window.replacementWrites=0;
+    window.optionMap={setZoomAndCenter:()=>{},get:key=>optionCurrent[key],setOptions:value=>{
+      optionRestoreAttempts++;
+      if(rejectOptionsRestore)throw new Error('restore unavailable');
+      Object.assign(optionCurrent,value);
+    }};
+    mapComponent._map=optionMap;`);
+  await inject(); await active();
+  await evaluate(`rejectOptionsRestore=true;optionRestoreAttempts=0;
+    mapComponent._map={setZoomAndCenter:()=>{},getStatus:()=>({...originalMapStatus}),setStatus:()=>replacementWrites++};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("optionRestoreAttempts>0", "An options snapshot remains pending after a failed restore");
+  await evaluate(`optionCurrent.gestureHandling='none';rejectOptionsRestore=false;
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("replacementWrites===1", "Pending restoration completes before accepting the replacement map");
+  assert.deepEqual(await evaluate("optionCurrent"), { draggable: false, disableDoubleClickZoom: false, gestureHandling: "none" }, "A delayed gesture restore preserves school changes made while restoration was failing");
+
   await fresh(); await inject({ ...theme, dark: true }); await active();
   await evaluate(`window.rejectStyleRestore=true;window.replacementStyles=[];window.oldStyleMap=mapComponent._map;
     oldStyleMap.setMapStyle=value=>{if(rejectStyleRestore)throw new Error('restore unavailable');currentMapStyle=value};
@@ -754,6 +835,24 @@ try {
   await evaluate("rejectStyleRestore=false;document.querySelector('.runing-state').appendChild(document.createElement('p'))");
   await until("replacementStyles.length===1", "A later refresh retries the original map style restoration");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom");
+
+  await fresh(); await inject({ ...theme, dark: true }); await active();
+  await evaluate(`window.oldMap=mapComponent._map;window.oldRestoreWrites=0;window.replacementStyles=[];
+    oldMap.setMapStyle=()=>{oldRestoreWrites++;throw new Error('restore failed')};
+    mapComponent._map={setZoomAndCenter:()=>{},getMapStyle:()=>'replacement-original',setMapStyle:value=>replacementStyles.push(value)};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("oldRestoreWrites>0", "Original style restoration is pending");
+  const oldStyleWrites = await evaluate("oldRestoreWrites");
+  await evaluate("currentMapStyle='school-new-style';document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+  await until("replacementStyles.length===1", "A school style change releases the pending original snapshot");
+  assert.equal(await evaluate("oldRestoreWrites"), oldStyleWrites, "A delayed restore cannot overwrite a newer school style");
+  assert.equal(await evaluate("currentMapStyle"), "school-new-style");
+
+  await fresh(); await inject({ ...theme, dark: true }); await active();
+  await evaluate("currentMapStyle='school-new-style';document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+  await until("currentMapStyle==='amap://styles/dark'", "Active theming remembers the school's latest underlying style");
+  await evaluate("window.__dzhzRunUi.destroy()");
+  assert.equal(await evaluate("currentMapStyle"), "school-new-style", "Teardown restores the latest school style rather than the stale first snapshot");
 
   await fresh(); await inject(); await active();
   await evaluate("vm.point={latitude:999,longitude:108.98};document.querySelector('.dzhz-run-locate').click()");
@@ -774,21 +873,11 @@ try {
   await call("Browser.close");
 } finally {
   socket?.close();
-  if (!browserExit && !browserError) {
-    await new Promise(resolve => {
-      const terminate = closingBrowser ? setTimeout(() => browser.kill(), 3000) : null;
-      const force = setTimeout(() => browser.kill("SIGKILL"), 5000);
-      const deadline = setTimeout(finish, 7000);
-      function finish() {
-        clearTimeout(terminate); clearTimeout(force); clearTimeout(deadline);
-        browser.removeListener("exit", finish); resolve();
-      }
-      browser.once("exit", finish);
-      if (!closingBrowser) browser.kill();
-    });
+  if (!await stopBrowser(browser, { graceful: closingBrowser })) {
+    browser.stderr?.destroy();
+    browser.unref();
+    throw new Error(`Browser did not exit; retained its isolated profile: ${profile}`);
   }
-  if (browserExit || browserError) {
-    assert.equal(path.dirname(path.resolve(profile)), path.resolve(os.tmpdir()), "Only remove the isolated browser profile");
-    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  }
+  assert.equal(path.dirname(path.resolve(profile)), path.resolve(os.tmpdir()), "Only remove the isolated browser profile");
+  await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

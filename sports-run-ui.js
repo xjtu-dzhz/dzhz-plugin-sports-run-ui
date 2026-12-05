@@ -17,7 +17,7 @@
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
     map:null,failedMap:null,mapGestures:null,pending:null,locateRequest:0,themeKey:'',dark:false,
-    mapStyleMap:null,mapStyleOriginal:'',
+    mapStyleMap:null,mapStyleOriginal:'',mapStyleApplied:'',
     configKey:'',rulesText:'',tipsText:'',prompted:{},darkReaderWasEnabled:false
   };
   var retries=[100,250,500,1000,2000,4000,8000];
@@ -152,22 +152,30 @@
     if(state.mapStyleMap&&state.mapStyleMap!==map&&!restoreMapStyle())return;
     if(!map||typeof map.setMapStyle!=='function')return;
     try{
+      var current=mapStyle(map);
+      if(!current)return;
       if(state.mapStyleMap!==map){
-        var original=mapStyle(map);
-        if(!original)return;
         state.mapStyleMap=map;
-        state.mapStyleOriginal=original;
+        state.mapStyleOriginal=current;
+      }else if(current!==state.mapStyleApplied){
+        state.mapStyleOriginal=current;
       }
       var wanted=dark?'amap://styles/dark':'amap://styles/normal';
-      if(mapStyle(map)!==wanted)map.setMapStyle(wanted);
+      state.mapStyleApplied=wanted;
+      if(current!==wanted)map.setMapStyle(wanted);
     }catch(e){}
   }
   function restoreMapStyle(){
     var map=state.mapStyleMap;
-    if(map&&typeof map.setMapStyle==='function'&&state.mapStyleOriginal&&mapStyle(map)!==state.mapStyleOriginal){
-      try{map.setMapStyle(state.mapStyleOriginal);}catch(e){return false;}
+    if(map){
+      var current=mapStyle(map);
+      if(!current)return false;
+      if(current===state.mapStyleApplied&&current!==state.mapStyleOriginal){
+        if(typeof map.setMapStyle!=='function')return false;
+        try{map.setMapStyle(state.mapStyleOriginal);}catch(e){return false;}
+      }
     }
-    state.mapStyleMap=null;state.mapStyleOriginal='';
+    state.mapStyleMap=null;state.mapStyleOriginal='';state.mapStyleApplied='';
     return true;
   }
   function canLocate(map){
@@ -177,16 +185,25 @@
   }
   function restoreMapGestures(){
     var saved=state.mapGestures;
+    state.map=null;
     if(saved){
-      try{saved.map[saved.setter](saved.options);}catch(e){return false;}
+      try{
+        var options={},keys=Object.keys(saved.options);
+        for(var i=0;i<keys.length;i++){
+          var key=keys[i],current=saved.read(key);
+          if(typeof current!==typeof saved.options[key])return false;
+          // Restore only values still owned by this extension.
+          if(current===saved.applied[key])options[key]=saved.options[key];
+        }
+        if(Object.keys(options).length)saved.map[saved.setter](options);
+      }catch(e){return false;}
     }
-    state.mapGestures=null;state.map=null;
+    state.mapGestures=null;
     return true;
   }
   function applyMapGestures(map){
     if(map===state.map)return;
     if(!restoreMapGestures())return;
-    state.map=map;
     if(!map)return;
     var wanted,setter,read;
     if(typeof map.setStatus==='function'&&typeof map.getStatus==='function'){
@@ -196,18 +213,21 @@
       wanted={draggable:true,disableDoubleClickZoom:true,gestureHandling:'greedy'};
       setter='setOptions';read=function(key){return map.get(key);};
     }else return;
-    var original={};
+    var original={},applied={};
     try{
       var keys=Object.keys(wanted);
       for(var i=0;i<keys.length;i++){
         var key=keys[i],value=read(key);
         if(typeof value!==typeof wanted[key])return;
-        original[key]=value;
+        if(value!==wanted[key]){original[key]=value;applied[key]=wanted[key];}
       }
       // Save before mutation so even an SDK that partially throws can be restored.
-      state.mapGestures={map:map,setter:setter,options:original};
-      map[setter](wanted);
-    }catch(e){restoreMapGestures();state.map=map;}
+      if(Object.keys(applied).length){
+        state.mapGestures={map:map,setter:setter,options:original,applied:applied,read:read};
+        map[setter](applied);
+      }
+      state.map=map;
+    }catch(e){restoreMapGestures();}
   }
   function ensureButton(row,kind,label){
     var button=row.querySelector('.dzhz-run-'+kind);
@@ -372,6 +392,7 @@
     syncReminders(value);windowHint(value);tryLocate(value);
   }
   function deactivate(){
+    state.locateRequest++;
     stopLocate();clearTimeout(state.clock);state.clock=0;
     root.removeAttribute('data-dzhz-run-ui');
     root.removeAttribute('data-dzhz-run-rules-acknowledged');

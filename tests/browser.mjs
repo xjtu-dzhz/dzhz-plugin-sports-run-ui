@@ -8,9 +8,9 @@ export function resolveBrowser({ env = process.env, platform = process.platform,
     catch { return false; }
   };
   const onPath = name => (env.PATH || "").split(platform === "win32" ? ";" : ":")
-    .filter(Boolean).map(dir => path.join(dir, name)).find(executable);
+    .filter(Boolean).map(dir => path.resolve(dir, name)).find(executable);
   if (env.BROWSER_PATH) {
-    const explicit = executable(env.BROWSER_PATH) ? env.BROWSER_PATH : onPath(env.BROWSER_PATH);
+    const explicit = executable(env.BROWSER_PATH) ? path.resolve(env.BROWSER_PATH) : onPath(env.BROWSER_PATH);
     if (explicit) return explicit;
     throw new Error(`BROWSER_PATH is not an executable browser: ${env.BROWSER_PATH}`);
   }
@@ -46,4 +46,26 @@ export function resolveBrowser({ env = process.env, platform = process.platform,
   const found = [...cached, ...candidates].find(executable);
   if (found) return found;
   throw new Error("No Chromium browser found. Install Chrome/Edge/Chromium or Playwright Chromium, then set BROWSER_PATH to its executable. Node.js 22+ is required.");
+}
+
+export async function stopBrowser(browser, { graceful = false, terminateAfter = 3000, killAfter = 5000, timeout = 7000 } = {}) {
+  if (browser.pid === undefined || browser.exitCode !== null || browser.signalCode !== null) return true;
+  return new Promise(resolve => {
+    const timers = [];
+    const finish = stopped => {
+      timers.forEach(clearTimeout);
+      browser.removeListener("exit", onExit);
+      browser.removeListener("error", onError);
+      resolve(stopped);
+    };
+    const onExit = () => finish(true);
+    // A signal error does not prove that a started process has exited.
+    const onError = () => {};
+    const signal = name => { try { browser.kill(name); } catch {} };
+    browser.once("exit", onExit);
+    browser.on("error", onError);
+    timers.push(setTimeout(() => signal("SIGKILL"), killAfter), setTimeout(() => finish(false), timeout));
+    if (graceful) timers.push(setTimeout(() => signal("SIGTERM"), terminateAfter));
+    else signal("SIGTERM");
+  });
 }
