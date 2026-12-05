@@ -854,6 +854,76 @@ try {
   await evaluate("window.__dzhzRunUi.destroy()");
   assert.equal(await evaluate("currentMapStyle"), "school-new-style", "Teardown restores the latest school style rather than the stale first snapshot");
 
+  for (const [initialDark, changedBeforeThrow] of [[false, false], [false, true], [true, false], [true, true]]) {
+    await fresh(); await inject({ ...theme, dark: initialDark }); await active();
+    await evaluate(`mapComponent._map.setMapStyle=value=>{
+      if(value===${JSON.stringify(initialDark ? "amap://styles/normal" : "amap://styles/dark")}){
+        if(${changedBeforeThrow})currentMapStyle=value;
+        throw new Error('theme change failed');
+      }
+      currentMapStyle=value;
+    };`);
+    await inject({ ...theme, dark: !initialDark });
+    await evaluate("document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+    await wait(80);
+    await evaluate("window.__dzhzRunUi.destroy()");
+    assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Failed theme switches preserve the school original whether the setter wrote before throwing or not");
+  }
+
+  for (const observedAfterFailure of ["unreadable", "unexpected"]) {
+    await fresh(); await inject({ ...theme, dark: true }); await active();
+    await evaluate(`window.styleReady=false;
+      mapComponent._map.getMapStyle=()=>{
+        if(!styleReady&&${JSON.stringify(observedAfterFailure)}==='unreadable')throw new Error('style unreadable');
+        return currentMapStyle;
+      };
+      mapComponent._map.setMapStyle=value=>{
+        if(!styleReady){
+          currentMapStyle=${JSON.stringify(observedAfterFailure)}==='unexpected'?'sdk-intermediate-style':value;
+          throw new Error('style status uncertain');
+        }
+        currentMapStyle=value;
+      };`);
+    // Let the setter start while its getter is readable, then lose certainty after the write.
+    if (observedAfterFailure === "unreadable") {
+      await evaluate(`mapComponent._map.getMapStyle=()=>currentMapStyle;
+        mapComponent._map.setMapStyle=value=>{
+          currentMapStyle=value;
+          if(!styleReady){mapComponent._map.getMapStyle=()=>{throw new Error('style unreadable')};throw new Error('write failed')}
+        };`);
+    }
+    await inject(theme);
+    await evaluate("document.querySelector('.runing-state').appendChild(document.createElement('p'))");
+    await wait(80);
+    await evaluate("styleReady=true;currentMapStyle='amap://styles/normal';mapComponent._map.getMapStyle=()=>currentMapStyle;window.__dzhzRunUi.destroy()");
+    assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "An uncertain style write cannot become the school's original on later refresh");
+  }
+
+  await fresh(); await inject({ ...theme, dark: true }); await active();
+  await evaluate(`window.rejectFinalRestore=true;window.restoredBeforeReapply=false;window.oldPlugin=window.__dzhzRunUi;
+    mapComponent._map.setStatus=value=>{
+      if(rejectFinalRestore)throw new Error('final gesture restore failed');
+      Object.assign(currentMapStatus,value);
+      if(currentMapStatus.dragEnable===originalMapStatus.dragEnable)restoredBeforeReapply=true;
+    };
+    mapComponent._map.setMapStyle=value=>{
+      if(rejectFinalRestore)throw new Error('final style restore failed');
+      currentMapStyle=value;
+    };
+    oldPlugin.destroy();`);
+  assert.equal(await evaluate("!!window.__dzhzRunUi"), false);
+  assert.equal(await evaluate("!!window.__dzhzRunUiRecovery?.gestures&&!!window.__dzhzRunUiRecovery?.style"), true, "Terminal teardown retains failed snapshots for the next instance");
+  assert.equal(await evaluate("audit.timers.size+schoolWatchers.size"), 0, "Disabled plugins leave no recovery polling or watchers");
+  await evaluate("rejectFinalRestore=false");
+  await inject({ ...theme, dark: true }); await active();
+  assert.equal(await evaluate("restoredBeforeReapply&&!window.__dzhzRunUiRecovery"), true, "Re-enabling consumes and restores pending gestures before capturing new originals");
+  await evaluate("oldPlugin.destroy()");
+  assert.equal(await evaluate("!!window.__dzhzRunUi&&document.documentElement.getAttribute('data-dzhz-run-ui')==='running'"), true, "Repeated teardown of the old instance cannot disable its replacement");
+  await evaluate("window.__dzhzRunUi.destroy()");
+  assert.deepEqual(await evaluate("currentMapStatus"), await evaluate("originalMapStatus"), "Re-enabling cannot rebase the original gestures onto leftover plugin values");
+  assert.equal(await evaluate("currentMapStyle"), "amap://styles/custom", "Re-enabling retains the actual school style across a failed terminal restore");
+  assert.equal(await evaluate("!!window.__dzhzRunUiRecovery"), false, "Successful restoration releases all retained snapshots");
+
   await fresh(); await inject(); await active();
   await evaluate("vm.point={latitude:999,longitude:108.98};document.querySelector('.dzhz-run-locate').click()");
   await until("toasts.length>0", "Invalid coordinates receive bounded failure feedback", 5000);

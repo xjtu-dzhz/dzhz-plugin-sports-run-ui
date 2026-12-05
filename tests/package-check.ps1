@@ -76,11 +76,33 @@ try {
     try { & $builder -KeyFile 'test-key.pk8' -OutputZip 'test-key.pk8' }
     catch { $collisionRefused = $_.Exception.Message -eq 'The output ZIP must not overwrite the signing key.' }
     Assert-Check $collisionRefused 'Output must not overwrite the signing key'
+    if ($IsLinux) {
+        $null = New-Item -ItemType Directory -Path 'real-signing'
+        Copy-Item -LiteralPath 'test-key.pk8' -Destination 'real-signing/key.pk8'
+        $null = New-Item -ItemType SymbolicLink -Path 'signing-alias' -Target (Join-Path $testRoot 'real-signing')
+        $null = New-Item -ItemType SymbolicLink -Path 'nested-alias' -Target 'signing-alias'
+        $null = New-Item -ItemType SymbolicLink -Path 'key-alias.pk8' -Target 'real-signing/key.pk8'
+        foreach ($paths in @(
+            @('real-signing/key.pk8', 'signing-alias/key.pk8'),
+            @('signing-alias/key.pk8', 'real-signing/key.pk8'),
+            @('real-signing/key.pk8', 'nested-alias/key.pk8'),
+            @('real-signing/key.pk8', 'key-alias.pk8')
+        )) {
+            $aliasRefused = $false
+            try { & $builder -KeyFile $paths[0] -OutputZip $paths[1] }
+            catch { $aliasRefused = $_.Exception.Message -eq 'The output ZIP must not overwrite the signing key.' }
+            Assert-Check $aliasRefused "A signing key alias was not refused: $($paths[1])"
+            Assert-Check ((Get-FileHash -LiteralPath 'real-signing/key.pk8').Hash -eq $keyHash) 'A path alias damaged the disposable signing key'
+        }
+        & $builder -KeyFile 'signing-alias/key.pk8' -OutputZip 'nested-alias/new-output/plugin.zip'
+        Assert-Check (Test-Path -LiteralPath 'real-signing/new-output/plugin.zip') 'Safe paths through directory links must still build'
+        Assert-Check ((Get-FileHash -LiteralPath 'real-signing/key.pk8').Hash -eq $keyHash) 'A safe alias build changed the key'
+    }
     $refused = $false
     try { & $builder -GenerateKey -KeyFile 'test-key.pk8' -OutputZip 'test-plugin.zip' }
     catch { $refused = $_.Exception.Message -eq 'Key already exists; reuse it for updates.' }
     Assert-Check $refused 'Generating a replacement key must fail'
-    Write-Output 'PASS: package payloads, signature, tampering rejection, atomic promotion, interrupted build protection and signing key reuse.'
+    Write-Output 'PASS: package payloads, signature, tampering rejection, atomic promotion, interrupted build protection, path aliases and signing key reuse.'
 } finally {
     Pop-Location
     $resolvedTestRoot = [System.IO.Path]::GetFullPath($testRoot)

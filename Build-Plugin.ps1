@@ -4,8 +4,26 @@ param(
     [switch]$GenerateKey
 )
 $ErrorActionPreference = 'Stop'
-$KeyFile = [System.IO.Path]::GetFullPath($KeyFile, (Get-Location).Path)
-$OutputZip = [System.IO.Path]::GetFullPath($OutputZip, (Get-Location).Path)
+function Resolve-PhysicalPath([string]$Path, [int]$LinkDepth = 0) {
+    if ($LinkDepth -ge 40) { throw 'Too many symbolic links in package path.' }
+    $fullPath = [System.IO.Path]::GetFullPath($Path, (Get-Location).Path)
+    $rootPath = [System.IO.Path]::GetPathRoot($fullPath)
+    $resolved = $rootPath
+    foreach ($part in $fullPath.Substring($rootPath.Length).Split([System.IO.Path]::DirectorySeparatorChar, [StringSplitOptions]::RemoveEmptyEntries)) {
+        $resolved = Join-Path $resolved $part
+        $info = if ([System.IO.Directory]::Exists($resolved)) {
+            [System.IO.DirectoryInfo]::new($resolved)
+        } else { [System.IO.FileInfo]::new($resolved) }
+        if ($info.LinkTarget) {
+            $target = $info.ResolveLinkTarget($false)
+            if (!$target) { throw "Cannot resolve package path: $resolved" }
+            $resolved = Resolve-PhysicalPath $target.FullName ($LinkDepth + 1)
+        }
+    }
+    return $resolved
+}
+$KeyFile = Resolve-PhysicalPath $KeyFile
+$OutputZip = Resolve-PhysicalPath $OutputZip
 if ($KeyFile -eq $OutputZip) { throw 'The output ZIP must not overwrite the signing key.' }
 $temporaryZip = $null
 function Read-PackageBytes($Archive, [string]$Name) {
@@ -43,8 +61,8 @@ try {
         id = 'top.dzhz.plugin.sports_run_ui'
         name = '乐跑界面优化'
         summary = '可选的学校实时乐跑快速进入、界面、提示和地图交互优化'
-        version = '1.1.7'
-        versionCode = 9
+        version = '1.1.8'
+        versionCode = 10
         minAppVersionCode = 103
         author = @{ name = '校园体育贡献者' }
         type = 'web-ui'
@@ -99,6 +117,10 @@ try {
             throw 'Package signature verification failed.'
         }
     } finally { $check.Dispose() }
+    $currentKeyPath = Resolve-PhysicalPath $KeyFile
+    $currentOutputPath = Resolve-PhysicalPath $OutputZip
+    if ($currentKeyPath -eq $currentOutputPath) { throw 'The output ZIP must not overwrite the signing key.' }
+    if ($currentKeyPath -ne $KeyFile -or $currentOutputPath -ne $OutputZip) { throw 'Package paths changed during the build.' }
     # Promote only a complete, verified ZIP from the same filesystem.
     [System.IO.File]::Move($temporaryZip, $OutputZip, $true)
     $temporaryZip = $null
