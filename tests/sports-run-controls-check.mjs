@@ -30,8 +30,9 @@ function setupSchool(options) {
   document.head.insertAdjacentHTML("beforeend", `<style>
     html,body{margin:0;font:16px sans-serif} uni-app,uni-page-body,uni-page-head{display:block}
     ${options.font ? '@font-face{font-family:DzhzFixture;src:url("/__dzhz-fixture-font")}html,body{font-family:DzhzFixture,sans-serif}' : ""}
-    .runing{height:100vh}.runing-map{position:absolute;inset:44px 0 0;background:#b4d7c9}
-    uni-map{display:block;height:100%}.runing-state{position:absolute;top:44px;left:10px;right:10px;padding:20px;background:white}
+    .runing{height:100vh;position:relative}.runing-map{width:100vw;height:100vh;background:#b4d7c9}
+    uni-map{display:block;position:relative;height:100%}.fixture-map-layer{position:absolute;inset:0;z-index:200;background:#b4d7c9}
+    .runing-state{position:absolute;top:44px;left:10px;right:10px;padding:20px;background:white}
     .runing-handle{position:absolute;bottom:10px;left:10px;right:10px}
     .runing-handle__info{padding:16px}.runing-handle__btns{height:60px;position:relative;display:flex;align-items:center;justify-content:center}
     .runing-handle__btn{height:48px;width:180px;border:0;border-radius:24px;background:#247cff;color:white}
@@ -41,7 +42,7 @@ function setupSchool(options) {
   </style>`);
   document.body.innerHTML = `<uni-app><uni-page-head>学校导航</uni-page-head><uni-page-body>
     <button class="run__start-btn">开始乐跑</button><div class="runing">
-    <div class="runing-map"><uni-map></uni-map></div>
+    <div class="runing-map"><uni-map><div class="fixture-map-layer"></div></uni-map></div>
     <div class="runing-state"><span class="runing-state__num">00:00:00</span></div>
     <div class="runing-handle">
       <div class="runing-handle__tips"><span>自由打卡，可自行安排顺序</span><button class="runing-handle__tips-icon">×</button></div>
@@ -454,8 +455,13 @@ try {
     themeLosses+=records.filter(record=>record.oldValue===null).length;
   });stageObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-dzhz-run-ui'],attributeOldValue:true});`);
   const controlsFit = `(()=>{
-    const boxes=[...document.querySelectorAll('.runing-handle__btn,.dzhz-run-control')].map(el=>el.getBoundingClientRect()).sort((a,b)=>a.left-b.left);
-    return boxes.every((box,i)=>box.width>=44&&box.height>=44&&box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&(!i||boxes[i-1].right<=box.left));
+    const controls=[...document.querySelectorAll('.runing-handle__btn,.dzhz-run-control')];
+    const boxes=controls.map(el=>el.getBoundingClientRect()).sort((a,b)=>a.left-b.left);
+    const map=document.querySelector('.runing-map').getBoundingClientRect();
+    const page=document.querySelector('.runing').getBoundingClientRect();
+    return map.width===page.width&&map.height===page.height&&map.x===page.x&&map.y===page.y&&
+      controls.every(el=>{const box=el.getBoundingClientRect();return el.contains(document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2))})&&
+      boxes.every((box,i)=>box.width>=44&&box.height>=44&&box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&(!i||boxes[i-1].right<=box.left));
   })()`;
   for (const width of [320, 390, 768]) {
     await call("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
