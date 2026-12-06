@@ -225,15 +225,17 @@
       }catch(e){}
     });
     if(Object.keys(options).length){
-      try{saved.map[saved.setter](options);}catch(e){}
-      // A throwing setter can still restore some options. Do not reclaim them later.
-      Object.keys(options).forEach(function(key){
-        try{
-          if(gestureValue(saved,key)===saved.options[key]){
-            delete saved.options[key];
-          }
-        }catch(e){}
-      });
+      try{
+        saved.map[saved.setter](options);
+        Object.keys(options).forEach(function(key){delete saved.options[key];});
+      }catch(e){
+        // A throwing setter can still restore some options. Do not reclaim them later.
+        Object.keys(options).forEach(function(key){
+          try{
+            if(gestureValue(saved,key)===saved.options[key])delete saved.options[key];
+          }catch(e){}
+        });
+      }
     }
     return !Object.keys(saved.options).length;
   }

@@ -851,6 +851,29 @@ try {
   assert.equal(await evaluate("optionCurrent.draggable"), true, "A restored option is released before a later school write reuses its plugin value");
   assert.equal(await evaluate("Object.hasOwn(restoreBatches.at(-1),'draggable')"), false, "Retry batches cannot reclaim already restored options");
 
+  await fresh();
+  await evaluate(`window.optionCurrent={draggable:false,disableDoubleClickZoom:false,gestureHandling:'cooperative'};
+    window.restoringOptions=false;window.optionsReadable=true;window.successfulRestores=0;
+    window.optionMap={setZoomAndCenter:()=>{},get:key=>{
+      if(!optionsReadable)throw new Error('read unavailable after successful restore');
+      return optionCurrent[key];
+    },setOptions:value=>{
+      Object.assign(optionCurrent,value);
+      if(restoringOptions){successfulRestores++;optionsReadable=false}
+    }};
+    mapComponent._map=optionMap;`);
+  await inject(); await active();
+  await evaluate(`restoringOptions=true;mapComponent._map={setZoomAndCenter:()=>{}};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("successfulRestores===1&&!optionCurrent.draggable", "Successful restoration can be followed by an unavailable getter");
+  await evaluate(`optionCurrent.draggable=true;optionsReadable=true;window.afterRestoreStatus={...originalMapStatus};
+    mapComponent._map={setZoomAndCenter:()=>{},getStatus:()=>({...afterRestoreStatus}),
+      setStatus:value=>Object.assign(afterRestoreStatus,value)};
+    document.querySelector('.runing-state').appendChild(document.createElement('p'));`);
+  await until("afterRestoreStatus.dragEnable&&afterRestoreStatus.touchZoom", "The next map refresh completes after the school updates a restored option");
+  assert.equal(await evaluate("optionCurrent.draggable"), true, "A successful setter releases ownership without requiring a later readable getter");
+  assert.equal(await evaluate("successfulRestores"), 1, "Successful restoration is never retried after school settings change");
+
   await fresh(); await inject({ ...theme, dark: true }); await active();
   await evaluate(`window.rejectStyleRestore=true;window.replacementStyles=[];window.replacementStyle='replacement-original';window.oldStyleMap=mapComponent._map;
     oldStyleMap.setMapStyle=value=>{if(rejectStyleRestore)throw new Error('restore unavailable');currentMapStyle=value};
