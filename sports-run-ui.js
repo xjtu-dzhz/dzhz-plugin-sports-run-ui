@@ -211,18 +211,31 @@
       typeof map.setZoom==='function'&&
       (typeof map.setCenter==='function'||state.vm&&state.vm.mapCtx&&typeof state.vm.mapCtx.moveToLocation==='function'));
   }
+  function gestureValue(saved,key){
+    return saved.reader==='getStatus'?saved.map.getStatus()[key]:saved.map.get(key);
+  }
   function restoreGestureSnapshot(saved){
-    try{
-      var options={},keys=Object.keys(saved.options);
-      for(var i=0;i<keys.length;i++){
-        var key=keys[i],current=saved.reader==='getStatus'?saved.map.getStatus()[key]:saved.map.get(key);
-        if(typeof current!==typeof saved.options[key])return false;
-        // Restore only values still owned by this extension.
+    var options={};
+    Object.keys(saved.options).forEach(function(key){
+      try{
+        var current=gestureValue(saved,key);
+        if(typeof current!==typeof saved.options[key])return;
         if(current===saved.applied[key])options[key]=saved.options[key];
-      }
-      if(Object.keys(options).length)saved.map[saved.setter](options);
-    }catch(e){return false;}
-    return true;
+        else delete saved.options[key];
+      }catch(e){}
+    });
+    if(Object.keys(options).length){
+      try{saved.map[saved.setter](options);}catch(e){}
+      // A throwing setter can still restore some options. Do not reclaim them later.
+      Object.keys(options).forEach(function(key){
+        try{
+          if(gestureValue(saved,key)===saved.options[key]){
+            delete saved.options[key];
+          }
+        }catch(e){}
+      });
+    }
+    return !Object.keys(saved.options).length;
   }
   function restoreMapGestures(exceptMap){
     if(!exceptMap)state.map=null;
