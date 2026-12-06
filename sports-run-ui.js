@@ -310,12 +310,12 @@
     if(!state.pending)return;
     var requestId=state.pending.id;
     var vm=state.vm,map=mapFor(value),point=vm.point||{};
-    var lat=point.latitude==null?vm.latitude:point.latitude;
-    var lng=point.longitude==null?vm.longitude:point.longitude;
-    var latitude=Number(lat),longitude=Number(lng);
-    var valid=lat!==null&&lat!==''&&lat!==undefined&&lng!==null&&lng!==''&&lng!==undefined&&
-      Number.isFinite(latitude)&&Number.isFinite(longitude)&&Math.abs(latitude)<=90&&Math.abs(longitude)<=180&&
-      !(latitude===0&&longitude===0);
+    var fix=[[vm.realLat,vm.realLng],[point.latitude,point.longitude],[vm.latitude,vm.longitude]].find(function(pair){
+      if(!pair.every(function(value){return typeof value==='number'||typeof value==='string'&&value.trim()!=='';}))return false;
+      var lat=Number(pair[0]),lng=Number(pair[1]);
+      return Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&!(lat===0&&lng===0);
+    });
+    var latitude=fix?Number(fix[0]):NaN,longitude=fix?Number(fix[1]):NaN,valid=!!fix;
     if(valid&&canLocate(map)){
       var generation=state.generation;
       try{

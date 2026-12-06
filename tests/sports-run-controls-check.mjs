@@ -578,6 +578,22 @@ try {
   assert.equal(await evaluate("document.querySelector('.standards').hasAttribute('data-dzhz-icon')||document.querySelector('.standards').hasAttribute('aria-label')"), false, "Fallback removes only plugin accessibility/icon attributes");
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 
+  await fresh(); await inject(); await active();
+  await evaluate(`vm.point={latitude:0,longitude:0};vm.latitude=0;vm.longitude=0;
+    vm.realLat=null;vm.realLng=null;document.querySelector('.dzhz-run-locate').click()`);
+  await wait(250);
+  await evaluate("vm.realLat=34.26;vm.realLng=108.99");
+  await until("mapCalls.length===1", "The school's delayed pre-run location completes camera positioning before recorded points exist");
+  assert.deepEqual(await evaluate("mapCalls[0]"), [17, [108.99, 34.26]]);
+  assert.deepEqual(await evaluate("[vm.point.latitude,vm.point.longitude]"), [0, 0], "Camera positioning does not write school run points");
+  assert.equal(await evaluate("vm.isStart"), false, "Reading the pre-run location does not start a run");
+  await evaluate(`vm.realLat=' ';vm.realLng=109;vm.point={latitude:34.25,longitude:108.98};
+    document.querySelector('.dzhz-run-locate').click()`);
+  assert.deepEqual(await evaluate("mapCalls.at(-1)"), [17, [108.98, 34.25]], "An invalid live pair falls back to a complete recorded point");
+  await evaluate(`vm.realLat=34.26;vm.realLng=null;vm.point={latitude:null,longitude:null};
+    vm.latitude=34.27;vm.longitude=109.01;document.querySelector('.dzhz-run-locate').click()`);
+  assert.deepEqual(await evaluate("mapCalls.at(-1)"), [17, [109.01, 34.27]], "Camera coordinates come from one complete pair, with map-center fallback");
+
   await fresh({ noMap: true }); await inject(); await active();
   await evaluate("document.querySelector('.dzhz-run-locate').click()");
   assert.equal(await evaluate("document.querySelector('.dzhz-run-locate').getAttribute('aria-busy')"), "true");
