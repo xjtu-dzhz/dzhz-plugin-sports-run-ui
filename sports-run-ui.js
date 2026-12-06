@@ -345,11 +345,12 @@
   }
   function openRunningPage(){
     if(route()!=='/pages/run/index'||window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
-    if(!config()||!document.querySelector('.run__start-btn')||!window.uni||typeof uni.reLaunch!=='function')return;
+    var button=document.querySelector('.run__start-btn'),vm=state.vm;
+    if(!config()||!button||!vm||typeof vm.handleStart!=='function'||vm.loading!==false||
+      vm.showModal||vm.showTips||button.classList.contains('run__start-btn--disable'))return;
     window.__dzhzRunLandingStarted=true;state.landingAttempts++;
-    try{uni.reLaunch({url:'/pages_run/runing',fail:function(){
-      window.__dzhzRunLandingStarted=false;scheduleRetry();
-    }});}catch(e){window.__dzhzRunLandingStarted=false;scheduleRetry();}
+    // The school entry initializes location and checks the run zone before assigning points.
+    try{button.click();}catch(e){window.__dzhzRunLandingStarted=false;scheduleRetry();}
   }
   function windows(){
     var cfg=config();
@@ -474,7 +475,7 @@
       state.unwatch=function(){stops.forEach(function(stop){if(typeof stop==='function')stop();});};
       try{
         stops.push(vm.$watch(function(){
-          return JSON.stringify([vm.isStart,vm.btnState,Number(vm.runTime||0)>0,vm.showPassSetting,vm.showTips]);
+          return JSON.stringify([vm.isStart,vm.btnState,Number(vm.runTime||0)>0,vm.showPassSetting,vm.showTips,vm.loading]);
         },schedule));
         stops.push(vm.$watch(ruleConfig,schedule));
       }catch(e){state.unwatch();state.unwatch=null;}
@@ -572,7 +573,7 @@
     if(!button||!value.row.contains(button)){schedule();return;}
     event.preventDefault();event.stopImmediatePropagation();
     if(button.classList.contains('dzhz-run-locate'))startLocate(button,value);
-    else if(!unfinished(state.vm))location.reload();
+    else if(!unfinished(state.vm)&&value.originals[1])value.originals[1].click();
   }
   function accessible(el,label){
     var owned=el.getAttribute('data-dzhz-accessible');

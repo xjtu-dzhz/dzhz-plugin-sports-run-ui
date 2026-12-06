@@ -99,7 +99,7 @@ function setupSchool(options) {
     return proxy;
   }
   window.vm = reactive({
-    isStart: false, runTime: 0, showPassSetting: true, showTips: true,
+    isStart: false, runTime: 0, showPassSetting: true, showTips: !options.home, loading: false,
     point: { latitude: 34.25, longitude: 108.98 }, mapCtx: {},
   });
   vm.$watch = (get, changed) => {
@@ -117,6 +117,18 @@ function setupSchool(options) {
   window.originalMapStatus = { dragEnable: false, zoomEnable: false, doubleClickZoom: true, touchZoom: false, rotateEnable: true, pitchEnable: true };
   window.currentMapStatus = { ...originalMapStatus };
   window.toasts = []; window.reLaunchCalls = [];
+  window.schoolEntryCalls = []; window.schoolClocks = [];
+  vm.handleStart = () => {
+    schoolEntryCalls.push("location", "zone-check");
+    if (options.entryBlocked) { vm.showTips = true; return; }
+    schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
+    schoolEntryCalls.push("clocks", "navigate");
+    vm.showTips = true;
+    document.querySelector(".run__start-btn")?.remove();
+    location.hash = "/pages_run/runing";
+  };
+  const entry = document.querySelector(".run__start-btn");
+  if (entry) entry.onclick = () => vm.handleStart();
   window.originalClicks = 0; window.marker = 1;
   window.schoolLocateClicks = 0;
   document.querySelector(".original-locate").onclick = () => originalClicks++;
@@ -265,9 +277,15 @@ try {
   await inject();
   assert.deepEqual(await evaluate("reLaunchCalls"), []);
   assert.notEqual(await evaluate("getComputedStyle(document.querySelector('uni-page-head')).display"), "none");
-  await evaluate("store.map.mapInfo.config={term_id:4774,game_id:18,time_rule_arr:[{start_time:21600,end_time:28800,min_distance:2},{start_time:46800,end_time:54000,min_distance:2}]}");
+  await evaluate("vm.loading=true;store.map.mapInfo.config={term_id:4774,game_id:18,time_rule_arr:[{start_time:21600,end_time:28800,min_distance:2},{start_time:46800,end_time:54000,min_distance:2}]}");
+  await wait(300);
+  assert.deepEqual(await evaluate("schoolEntryCalls"), [], "A partial config cannot bypass the school's loading state");
+  await evaluate("vm.loading=false");
   await active();
-  assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"]);
+  assert.deepEqual(await evaluate("reLaunchCalls"), [], "The extension never jumps past school initialization");
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "zone-check", "clocks", "navigate"]);
+  assert.equal(await evaluate("schoolClocks.length"), 2, "School entry assigns points before the run page opens");
+  assert.equal(await evaluate("vm.isStart"), false, "Entering the page never starts a run");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/normal", "Light mode uses the native light map style");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.dzhz-run-locate')).backgroundColor"), "rgb(237, 241, 245)");
   assert.equal(await evaluate(`(()=>{
@@ -290,7 +308,11 @@ try {
   })()`), true, `Replacement controls fit the mobile viewport without overlap: ${JSON.stringify(await evaluate("['.runing','.runing-handle','.dzhz-run-locate','.runing-handle__btn','.dzhz-run-refresh'].map(selector=>({selector,...document.querySelector(selector).getBoundingClientRect().toJSON()}))"))}`);
   await capture("plugin-lifecycle-light-synthetic");
   await inject({ ...theme, foreground: "#ECEEF2", dark: true });
-  assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"]);
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "zone-check", "clocks", "navigate"], "Theme updates cannot repeat the school entry");
+  await evaluate("document.querySelector('.dzhz-run-refresh').click()");
+  assert.equal(await evaluate("originalClicks"), 1, "Refresh delegates to the school handler and its limits without reloading");
+  assert.equal(await evaluate("schoolClocks.length"), 2);
+  await evaluate("originalClicks=0");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/dark", "Dark mode uses the native map night style");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.dzhz-run-locate')).backgroundColor"), "rgb(48, 54, 64)");
   await capture("plugin-lifecycle-dark-synthetic");
@@ -726,11 +748,15 @@ try {
   await evaluate("document.querySelector('.standards').click()");
   await until("vm.showPassSetting&&!vm.showTips&&!document.documentElement.hasAttribute('data-dzhz-run-rules-acknowledged')", "Unavailable storage does not block restoring only rules");
 
-  await fresh({ home: true });
-  await evaluate("store.map.mapInfo.config={term_id:5000};uni.reLaunch=value=>{reLaunchCalls.push(value.url);value.fail()}");
+  await fresh({ home: true, entryBlocked: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
   await inject();
   await wait(1000);
-  assert.equal(await evaluate("reLaunchCalls.length"), 3, "Failed school navigation retries are bounded");
+  await inject({ ...theme, dark: true });
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "zone-check"], "A school prompt is not retried or bypassed");
+  assert.deepEqual(await evaluate("reLaunchCalls"), []);
+  assert.equal(await evaluate("schoolClocks.length"), 0);
+  assert.equal(await evaluate("vm.isStart"), false);
   assert.equal(await evaluate("audit.timers.size"), 0);
   assert.equal(await evaluate("document.documentElement.hasAttribute('data-dzhz-run-ui')"), false);
 
