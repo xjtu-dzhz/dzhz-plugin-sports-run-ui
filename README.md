@@ -132,7 +132,7 @@ node tests/sports-run-controls-check.mjs
 
 GitHub Actions 在 push / pull request 时仅执行 Linux 检查，并保存合成截图 7 天。
 工作流只使用临时测试密钥，不发布安装包；新增工作流须推送后才会在 GitHub 实际运行。
-PR 统一由固定名称的 `gate` 汇总检查，中文 CodeRabbit 配置及 Codex 评审规则随仓库维护。
+PR 统一由固定名称的 `gate` 汇总检查，并使用中文 CodeRabbit 评审，不使用 Codex 评审。
 分支、PR 模板、AI 接入与主分支保护的启用步骤见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 插件包不包含签名私钥。发布更新时必须使用同一把 P-256 密钥并递增
