@@ -374,6 +374,7 @@
         try{if(window.uni&&typeof uni.hideLoading==='function')uni.hideLoading();}catch(e){}
       }
       clearTimeout(state.landingTimer);state.landingTimer=0;
+      if(!entryTasks.location&&vm&&typeof vm.isStart==='boolean'&&unfinished(vm))request.failed=false;
       if(request.failed){
         if(!request.notified){request.notified=true;notify('学校定位尚未就绪，请在学校页面重试');}
         return;
@@ -410,6 +411,11 @@
       }
     }
     if(!entryMatches(request,pageVm(),config())){cancelLanding();schedule();return;}
+    // The school run page consumes its current store position, which may have changed since GPS settled.
+    var currentInfo=mapInfo();
+    if(!unfinished(vm)&&(!currentInfo||!validCoordinates(currentInfo.latitude,currentInfo.longitude))){
+      request.failed=true;schedule();return;
+    }
     state.landing=null;
     var navigation={};
     entryTasks.navigation=navigation;

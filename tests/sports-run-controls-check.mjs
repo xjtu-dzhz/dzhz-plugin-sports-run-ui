@@ -117,7 +117,7 @@ function setupSchool(options) {
   window.originalMapStatus = { dragEnable: false, zoomEnable: false, doubleClickZoom: true, touchZoom: false, rotateEnable: true, pitchEnable: true };
   window.currentMapStatus = { ...originalMapStatus };
   window.toasts = []; window.reLaunchCalls = []; window.navigationFailures = [];
-  window.schoolEntryCalls = []; window.schoolClocks = []; window.locationCompletions = [];
+  window.schoolEntryCalls = []; window.schoolClocks = []; window.schoolClockFixes = []; window.locationCompletions = [];
   window.navigationCompletions = [];
   vm.handleStart = () => { schoolEntryCalls.push("home-button"); vm.showTips = true; };
   vm.getLocation = () => {
@@ -163,6 +163,7 @@ function setupSchool(options) {
       const complete = () => {
         // The school run page assigns checkpoints from the initialized store, not the raw GPS result.
         if (store.map.mapInfo.latitude && store.map.mapInfo.longitude && !vm.isStart && !vm.runTime) {
+          schoolClockFixes.push([store.map.mapInfo.latitude, store.map.mapInfo.longitude]);
           schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
           schoolEntryCalls.push("clocks");
         }
@@ -855,6 +856,53 @@ try {
     await inject(); await active();
     assert.deepEqual(await evaluate("schoolEntryCalls"), ["navigate"], "An unfinished run resumes directly without reassigning points");
     assert.deepEqual(await evaluate("[vm.isStart,vm.runTime]"), [running, 35]);
+  }
+
+  for (const running of [true, false]) {
+    await fresh({ home: true, locationFailure: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("toasts.length===1", "Initial idle-entry location fails");
+    await evaluate(`vm.isStart=${running};vm.runTime=35`);
+    await active();
+    assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "navigate"], "A settled idle failure cannot veto a confirmed unfinished run");
+    assert.equal(await evaluate("schoolClocks.length"), 0);
+  }
+
+  await fresh({ home: true, locationDeferred: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
+  await inject();
+  await until("locationCompletions.length===1", "Location is still owned by the school");
+  await evaluate("vm.isStart=true;vm.runTime=35");
+  await wait(150);
+  assert.equal(await evaluate("reLaunchCalls.length"), 0, "Resuming a run still waits for outstanding SDK work to settle");
+  await evaluate("locationCompletions[0](false)");
+  await active();
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "navigate"]);
+
+  for (const valid of [false, true]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("locationCompletions.length===1", "The entry position can change between promise settlement and navigation");
+    await evaluate(`(()=>{
+      locationCompletions[0](true);
+      queueMicrotask(()=>{
+        store.map.mapInfo.latitude=${valid ? 34.3 : 0};
+        store.map.mapInfo.longitude=${valid ? 109 : 0};
+      });
+    })()`);
+    if (valid) {
+      await active();
+      assert.deepEqual(await evaluate("schoolClockFixes"), [[34.3, 109]], "The school consumes its current valid position when assigning points");
+    } else {
+      await until("toasts.length===1", "Coordinates cleared after settlement preserve the school home page");
+      assert.deepEqual(await evaluate("reLaunchCalls"), [], "Navigation revalidates the current coordinate pair");
+      assert.equal(await evaluate("audit.timers.size"), 0);
+      await evaluate("vm.isStart=true;vm.runTime=35");
+      await active();
+      assert.equal(await evaluate("reLaunchCalls.length"), 1, "An invalid idle fix does not block a subsequently confirmed unfinished run");
+    }
   }
 
   for (const action of ["config", "exit", "destroy", "timeout"]) {
