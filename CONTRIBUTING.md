@@ -45,8 +45,10 @@
    新增工作流不会自动创建分支保护。
    `gate` 只证明当前 PR 中定义的检查已通过；维护者合并前仍需审查
    `.github/workflows`、测试和评审规则的变更，防止检查被删减或绕过。
-3. 用一个代表性的 PR 验证：CI 有当前提交的 `gate`，CodeRabbit 有当前提交的评审。
-   必要时由维护者在 PR 中发送 `@coderabbitai full review`，确认机器人覆盖当前 HEAD。
+3. 用一个非草稿 PR 验证：不发送手动评审命令，确认 CI 有当前提交的 `gate`，
+   CodeRabbit 自动评审覆盖当前 HEAD；再推送一个提交，确认增量评审也自动覆盖新 HEAD。
+   必要时可发送 `@coderabbitai full review` 恢复单次评审，但手动评审通过不能证明
+   服务端的自动评审或增量评审已开启。
 
 不能将 CodeRabbit 的“已安装”状态等同于本仓库自动评审已开启。
 CodeRabbit 配置按[官方 schema](https://coderabbit.ai/integrations/schema.v2.json)维护。
