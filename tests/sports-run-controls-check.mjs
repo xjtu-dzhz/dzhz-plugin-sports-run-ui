@@ -107,7 +107,7 @@ function setupSchool(options) {
     schoolWatchers.add(watcher);
     return () => schoolWatchers.delete(watcher);
   };
-  window.store = reactive({ map: { mapInfo: { config: options.home ? null : {
+  window.store = reactive({ map: { mapInfo: { latitude: options.home ? 0 : 34.25, longitude: options.home ? 0 : 108.98, config: options.home ? null : {
     term_id: 4774, game_id: 18, token: "synthetic-secret-must-not-persist",
     time_rule_arr: [{ start_time: 21600, end_time: 28800, min_distance: 2 }, { start_time: 46800, end_time: 54000, min_distance: 2 }],
   } } } });
@@ -118,14 +118,20 @@ function setupSchool(options) {
   window.currentMapStatus = { ...originalMapStatus };
   window.toasts = []; window.reLaunchCalls = [];
   window.schoolEntryCalls = []; window.schoolClocks = [];
-  vm.handleStart = () => {
-    schoolEntryCalls.push("location", "zone-check");
-    if (options.entryBlocked) { vm.showTips = true; return; }
-    schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
-    schoolEntryCalls.push("clocks", "navigate");
-    vm.showTips = true;
-    document.querySelector(".run__start-btn")?.remove();
-    location.hash = "/pages_run/runing";
+  vm.handleStart = () => { schoolEntryCalls.push("home-button"); vm.showTips = true; };
+  vm.getLocation = () => {
+    schoolEntryCalls.push("location");
+    return new Promise(resolve => {
+      window.resolveSchoolLocation = result => {
+        if (result) {
+          store.map.mapInfo.latitude = 34.25;
+          store.map.mapInfo.longitude = 108.98;
+          schoolEntryCalls.push("location-ready");
+        }
+        resolve(result);
+      };
+      if (!options.locationDeferred) resolveSchoolLocation(!options.locationFailure);
+    });
   };
   const entry = document.querySelector(".run__start-btn");
   if (entry) entry.onclick = () => vm.handleStart();
@@ -146,7 +152,19 @@ function setupSchool(options) {
   document.querySelector("uni-map").__vue__ = mapComponent;
   window.uni = {
     showToast: value => toasts.push(value.title),
-    reLaunch: value => { reLaunchCalls.push(value.url); document.querySelector(".run__start-btn")?.remove(); location.hash = value.url; },
+    reLaunch: value => {
+      reLaunchCalls.push(value.url);
+      if (options.navigationFailure) { value.fail(); return; }
+      // The school run page assigns checkpoints from the initialized store, not the raw GPS result.
+      if (store.map.mapInfo.latitude && store.map.mapInfo.longitude && !vm.isStart) {
+        schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
+        schoolEntryCalls.push("clocks");
+      }
+      schoolEntryCalls.push("navigate");
+      vm.showTips = true;
+      document.querySelector(".run__start-btn")?.remove();
+      location.hash = value.url;
+    },
   };
   window.testNow = Date.parse("2026-12-03T04:00:00Z");
   window.Date = class extends Date {
@@ -272,7 +290,7 @@ try {
   await call("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 
-  await fresh({ home: true });
+  await fresh({ home: true, locationDeferred: true });
   assert.equal(await evaluate("!!document.querySelector('#dzhz-run-theme,.dzhz-run-control')"), false);
   await inject();
   assert.deepEqual(await evaluate("reLaunchCalls"), []);
@@ -281,9 +299,15 @@ try {
   await wait(300);
   assert.deepEqual(await evaluate("schoolEntryCalls"), [], "A partial config cannot bypass the school's loading state");
   await evaluate("vm.loading=false");
+  await until("schoolEntryCalls.length===1", "School location initializes automatically");
+  assert.deepEqual(await evaluate("reLaunchCalls"), [], "Direct entry waits for school coordinates before assigning checkpoints");
+  await inject({ ...theme, dark: true });
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location"], "Repeated injection cannot request duplicate location");
+  await evaluate("resolveSchoolLocation(true)");
   await active();
-  assert.deepEqual(await evaluate("reLaunchCalls"), [], "The extension never jumps past school initialization");
-  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "zone-check", "clocks", "navigate"]);
+  await inject();
+  assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"], "Direct entry needs no click on the school home page");
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"]);
   assert.equal(await evaluate("schoolClocks.length"), 2, "School entry assigns points before the run page opens");
   assert.equal(await evaluate("vm.isStart"), false, "Entering the page never starts a run");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/normal", "Light mode uses the native light map style");
@@ -308,7 +332,7 @@ try {
   })()`), true, `Replacement controls fit the mobile viewport without overlap: ${JSON.stringify(await evaluate("['.runing','.runing-handle','.dzhz-run-locate','.runing-handle__btn','.dzhz-run-refresh'].map(selector=>({selector,...document.querySelector(selector).getBoundingClientRect().toJSON()}))"))}`);
   await capture("plugin-lifecycle-light-synthetic");
   await inject({ ...theme, foreground: "#ECEEF2", dark: true });
-  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "zone-check", "clocks", "navigate"], "Theme updates cannot repeat the school entry");
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"], "Theme updates cannot repeat the school entry");
   await evaluate("document.querySelector('.dzhz-run-refresh').click()");
   assert.equal(await evaluate("originalClicks"), 1, "Refresh delegates to the school handler and its limits without reloading");
   assert.equal(await evaluate("schoolClocks.length"), 2);
@@ -748,17 +772,60 @@ try {
   await evaluate("document.querySelector('.standards').click()");
   await until("vm.showPassSetting&&!vm.showTips&&!document.documentElement.hasAttribute('data-dzhz-run-rules-acknowledged')", "Unavailable storage does not block restoring only rules");
 
-  await fresh({ home: true, entryBlocked: true });
+  await fresh({ home: true, locationFailure: true });
   await evaluate("store.map.mapInfo.config={term_id:5000}");
   await inject();
   await wait(1000);
   await inject({ ...theme, dark: true });
-  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "zone-check"], "A school prompt is not retried or bypassed");
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location"], "A failed location request is not automatically repeated");
   assert.deepEqual(await evaluate("reLaunchCalls"), []);
   assert.equal(await evaluate("schoolClocks.length"), 0);
   assert.equal(await evaluate("vm.isStart"), false);
   assert.equal(await evaluate("audit.timers.size"), 0);
   assert.equal(await evaluate("document.documentElement.hasAttribute('data-dzhz-run-ui')"), false);
+  assert.equal(await evaluate("toasts.length"), 1);
+
+  await fresh({ home: true, navigationFailure: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
+  await inject();
+  await wait(1500);
+  assert.equal(await evaluate("reLaunchCalls.length"), 3, "Failed direct navigation has bounded retries");
+  assert.equal(await evaluate("audit.timers.size"), 0);
+
+  for (const action of ["exit", "destroy", "hidden", "timeout", "config"]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("schoolEntryCalls.length===1", "Deferred school location starts");
+    if (action === "exit") await evaluate("location.hash='/pages/other/index'");
+    if (action === "destroy") await evaluate("window.__dzhzRunUi.destroy()");
+    if (action === "hidden") await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'))");
+    if (action === "timeout") await evaluate("Object.defineProperty(performance,'now',{value:()=>1000000});vm.showTips=true");
+    if (action === "config") await evaluate("store.map.mapInfo.config={term_id:5001};vm.loading=true");
+    await wait(100);
+    await evaluate("resolveSchoolLocation(true)");
+    await wait(100);
+    assert.deepEqual(await evaluate("reLaunchCalls"), [], `Late location cannot navigate after ${action}`);
+    if (action === "hidden") {
+      assert.equal(await evaluate("audit.timers.size"), 0, "Background initialization leaves no extension timers");
+      await evaluate("testHidden=false;document.dispatchEvent(new Event('visibilitychange'))");
+      await active();
+      assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"], "Foreground entry reuses the completed school fix");
+    }
+    if (action === "config") {
+      await evaluate("vm.loading=false");
+      await until("schoolEntryCalls.filter(item=>item==='location').length===2", "New config starts its own initialization");
+      await evaluate("resolveSchoolLocation(true)");
+      await active();
+      assert.equal(await evaluate("schoolClocks.length"), 2);
+    }
+  }
+
+  await fresh({ home: true });
+  await evaluate("vm.isStart=true;store.map.mapInfo.config={term_id:5000};vm.getLocation=()=>{throw new Error('Active run must not collect entry GPS')}");
+  await inject(); await active();
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["navigate"], "An unfinished run resumes directly without reassigning points");
+  assert.equal(await evaluate("vm.isStart"), true);
 
   await fresh(); await inject(); await active();
   await evaluate(`window.previousMap=mapComponent._map;

@@ -13,7 +13,7 @@
   try{memory=JSON.parse(localStorage.getItem(memoryKey)||'{}')||{};}catch(e){}
   if(typeof memory!=='object'||Array.isArray(memory))memory={};
   var state={
-    frame:0,bootstrap:0,clock:0,locateTimer:0,attempt:0,landingAttempts:0,generation:0,
+    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,attempt:0,landingAttempts:0,generation:0,
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
     map:null,failedMap:null,gestureSnapshots:new Map(),pending:null,locateRequest:0,themeKey:'',dark:false,
@@ -41,9 +41,14 @@
   function pageVm(){
     try{var pages=getCurrentPages();return pages[pages.length-1].$vm;}catch(e){return null;}
   }
+  function mapInfo(){
+    try{
+      return document.querySelector('uni-app').__vue__.$store.state.map.mapInfo;
+    }catch(e){return null;}
+  }
   function config(){
     try{
-      var value=document.querySelector('uni-app').__vue__.$store.state.map.mapInfo.config;
+      var value=mapInfo().config;
       return value&&typeof value==='object'&&!Array.isArray(value)?value:null;
     }catch(e){return null;}
   }
@@ -306,14 +311,19 @@
     if(map){state.failedMap=map;schedule();}
     notify(message);
   }
+  function validCoordinates(latitude,longitude){
+    if(![latitude,longitude].every(function(value){
+      return typeof value==='number'||typeof value==='string'&&value.trim()!=='';
+    }))return false;
+    var lat=Number(latitude),lng=Number(longitude);
+    return Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&!(lat===0&&lng===0);
+  }
   function tryLocate(value){
     if(!state.pending)return;
     var requestId=state.pending.id;
     var vm=state.vm,map=mapFor(value),point=vm.point||{};
     var fix=[[vm.realLat,vm.realLng],[point.latitude,point.longitude],[vm.latitude,vm.longitude]].find(function(pair){
-      if(!pair.every(function(value){return typeof value==='number'||typeof value==='string'&&value.trim()!=='';}))return false;
-      var lat=Number(pair[0]),lng=Number(pair[1]);
-      return Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&!(lat===0&&lng===0);
+      return validCoordinates(pair[0],pair[1]);
     });
     var latitude=fix?Number(fix[0]):NaN,longitude=fix?Number(fix[1]):NaN,valid=!!fix;
     if(valid&&canLocate(map)){
@@ -344,13 +354,58 @@
     tryLocate(value);
   }
   function openRunningPage(){
-    if(route()!=='/pages/run/index'||window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
-    var button=document.querySelector('.run__start-btn'),vm=state.vm;
-    if(!config()||!button||!vm||typeof vm.handleStart!=='function'||vm.loading!==false||
-      vm.showModal||vm.showTips||button.classList.contains('run__start-btn--disable'))return;
-    window.__dzhzRunLandingStarted=true;state.landingAttempts++;
-    // The school entry initializes location and checks the run zone before assigning points.
-    try{button.click();}catch(e){window.__dzhzRunLandingStarted=false;scheduleRetry();}
+    if(route()!=='/pages/run/index')return;
+    var vm=state.vm,cfg=config(),request=state.landing;
+    if(request&&(request.vm!==vm||request.config!==cfg)){
+      clearTimeout(state.landingTimer);state.landingTimer=0;state.landing=null;
+      window.__dzhzRunLandingStarted=false;request=null;
+    }
+    if(request){
+      if(request.pending){
+        if(performance.now()<request.deadline){
+          if(!state.landingTimer)state.landingTimer=setTimeout(function(){
+            state.landingTimer=0;schedule();
+          },request.deadline-performance.now());
+          return;
+        }
+        request.pending=false;request.failed=true;
+        try{if(window.uni&&typeof uni.hideLoading==='function')uni.hideLoading();}catch(e){}
+      }
+      clearTimeout(state.landingTimer);state.landingTimer=0;
+      if(request.failed){
+        if(!request.notified){request.notified=true;notify('学校定位尚未就绪，请在学校页面重试');}
+        return;
+      }
+    }
+    if(!cfg||!document.querySelector('.run__start-btn')||!vm||vm.loading!==false||
+      !window.uni||typeof uni.reLaunch!=='function')return;
+    if(!request){
+      if(window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
+      if(vm.isStart!==true&&typeof vm.getLocation!=='function')return;
+      window.__dzhzRunLandingStarted=true;state.landingAttempts++;
+      request={vm:vm,config:cfg,pending:vm.isStart!==true,deadline:performance.now()+8000};
+      state.landing=request;
+      if(request.pending){
+        // Use the school's coordinate conversion/store update before its run page assigns points.
+        var settle=function(result){
+          if(state.destroyed||state.landing!==request||!request.pending)return;
+          var info=mapInfo();
+          request.pending=false;
+          request.failed=!result||!info||!validCoordinates(info.latitude,info.longitude);
+          clearTimeout(state.landingTimer);state.landingTimer=0;schedule();
+        };
+        try{Promise.resolve(vm.getLocation()).then(settle,function(){settle(null);});}catch(e){settle(null);}
+        schedule();return;
+      }
+    }
+    state.landing=null;
+    var generation=state.generation;
+    var failed=function(){
+      if(!state.destroyed&&generation===state.generation&&state.vm===vm&&route()==='/pages/run/index'){
+        window.__dzhzRunLandingStarted=false;scheduleRetry();
+      }
+    };
+    try{uni.reLaunch({url:'/pages_run/runing',fail:failed});}catch(e){failed();}
   }
   function windows(){
     var cfg=config();
@@ -544,6 +599,7 @@
     cancelAnimationFrame(state.frame);state.frame=0;
     clearTimeout(state.bootstrap);state.bootstrap=0;
     clearTimeout(state.clock);state.clock=0;
+    clearTimeout(state.landingTimer);state.landingTimer=0;
     stopLocate();observer.disconnect();state.observed=undefined;state.observedState=undefined;
     state.observedHandle=undefined;state.observedButtons=undefined;state.modal=null;
     if(state.unwatch)state.unwatch();
@@ -551,7 +607,7 @@
   }
   function resume(){state.attempt=0;if(!document.hidden)schedule();}
   function visibility(){if(document.hidden)pause();else resume();}
-  function onRoute(){pause();deactivate();state.failedMap=null;state.landingAttempts=0;resume();}
+  function onRoute(){pause();deactivate();state.landing=null;state.failedMap=null;state.landingAttempts=0;resume();}
   function onClick(event){
     if(document.hidden||!state.active)return;
     var target=event.target&&event.target.closest?event.target:null;
@@ -599,6 +655,7 @@
   function destroy(){
     if(state.destroyed)return;
     pause();deactivate();state.destroyed=true;
+    state.landing=null;
     if(state.gestureSnapshots.size||state.styleSnapshots.size){
       // Keep only pending map snapshots; disabling must not leave background work.
       window.__dzhzRunUiRecovery={version:2,gestures:Array.from(state.gestureSnapshots.values()),styles:Array.from(state.styleSnapshots.values())};
