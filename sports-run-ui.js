@@ -13,13 +13,15 @@
   try{memory=JSON.parse(localStorage.getItem(memoryKey)||'{}')||{};}catch(e){}
   if(typeof memory!=='object'||Array.isArray(memory))memory={};
   var state={
-    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,navigation:null,attempt:0,landingAttempts:0,generation:0,
+    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,attempt:0,landingAttempts:0,generation:0,
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
     map:null,failedMap:null,gestureSnapshots:new Map(),pending:null,locateRequest:0,themeKey:'',dark:false,
     styleSnapshots:new Map(),
     configKey:'',rulesText:'',tipsText:'',prompted:{},darkReaderWasEnabled:false
   };
+  // School SDK calls cannot be cancelled; retain their ownership across reinjection.
+  var entryTasks=window.__dzhzRunEntryTasks||(window.__dzhzRunEntryTasks={location:null,navigation:null,wake:null});
   var recovery=window.__dzhzRunUiRecovery;
   if(recovery&&(recovery.version===1||recovery.version===2)){
     var gestures=recovery.version===1?(recovery.gestures?[recovery.gestures]:[]):recovery.gestures;
@@ -356,13 +358,10 @@
   function openRunningPage(){
     if(route()!=='/pages/run/index')return;
     var vm=state.vm,cfg=config(),request=state.landing;
-    if(state.navigation&&(state.navigation.vm!==vm||state.navigation.config!==cfg)){
-      state.navigation=null;window.__dzhzRunLandingStarted=false;
+    if(request&&!entryMatches(request,vm,cfg)){
+      cancelLanding();request=null;
     }
-    if(request&&(request.vm!==vm||request.config!==cfg)){
-      clearTimeout(state.landingTimer);state.landingTimer=0;state.landing=null;
-      window.__dzhzRunLandingStarted=false;request=null;
-    }
+    if(entryTasks.navigation||entryTasks.location&&entryTasks.location!==request)return;
     if(request){
       if(request.pending){
         if(performance.now()<request.deadline){
@@ -386,31 +385,45 @@
       if(window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
       if(!unfinished(vm)&&typeof vm.getLocation!=='function')return;
       window.__dzhzRunLandingStarted=true;state.landingAttempts++;
-      request={vm:vm,config:cfg,pending:!unfinished(vm),deadline:performance.now()+8000};
+      request={vm:vm,config:cfg,configKey:ruleConfig(),pending:!unfinished(vm),deadline:performance.now()+8000};
       state.landing=request;
       if(request.pending){
+        entryTasks.location=request;
         // Use the school's coordinate conversion/store update before its run page assigns points.
         var settle=function(result){
-          if(state.destroyed||state.landing!==request||!request.pending)return;
+          if(entryTasks.location!==request)return;
+          entryTasks.location=null;
+          if(state.destroyed||state.landing!==request||!entryMatches(request,pageVm(),config())||route()!=='/pages/run/index'){
+            if(state.landing===request)state.landing=null;
+            window.__dzhzRunLandingStarted=false;
+            if(entryTasks.wake)entryTasks.wake();
+            return;
+          }
           var info=mapInfo();
           request.pending=false;
           request.failed=performance.now()>=request.deadline||!result||!info||!validCoordinates(info.latitude,info.longitude);
-          clearTimeout(state.landingTimer);state.landingTimer=0;schedule();
+          clearTimeout(state.landingTimer);state.landingTimer=0;
+          if(entryTasks.wake)entryTasks.wake();
         };
         try{Promise.resolve(vm.getLocation()).then(settle,function(){settle(null);});}catch(e){settle(null);}
         schedule();return;
       }
     }
+    if(!entryMatches(request,pageVm(),config())){cancelLanding();schedule();return;}
     state.landing=null;
-    var navigation={vm:vm,config:cfg};
-    state.navigation=navigation;
-    var failed=function(){
-      if(!state.destroyed&&state.navigation===navigation&&pageVm()===vm&&config()===cfg&&route()==='/pages/run/index'){
-        state.navigation=null;window.__dzhzRunLandingStarted=false;
-        if(!document.hidden)scheduleRetry();
-      }
+    var navigation={};
+    entryTasks.navigation=navigation;
+    var completed=function(success){
+      if(entryTasks.navigation!==navigation)return;
+      entryTasks.navigation=null;
+      window.__dzhzRunLandingStarted=success;
+      if(entryTasks.wake)entryTasks.wake();
     };
-    try{uni.reLaunch({url:'/pages_run/runing',fail:failed});}catch(e){failed();}
+    try{uni.reLaunch({url:'/pages_run/runing',success:function(){completed(true);},fail:function(){completed(false);}});}
+    catch(e){completed(false);}
+  }
+  function entryMatches(request,vm,cfg){
+    return request.vm===vm&&request.config===cfg&&request.configKey===ruleConfig();
   }
   function windows(){
     var cfg=config();
@@ -617,8 +630,9 @@
   function resume(){state.attempt=0;if(!document.hidden)schedule();}
   function visibility(){if(document.hidden)pause();else resume();}
   function cancelLanding(){
-    if(state.landing||state.navigation&&route()!=='/pages_run/runing')window.__dzhzRunLandingStarted=false;
-    state.landing=null;state.navigation=null;
+    if(state.landing&&!entryTasks.location&&!entryTasks.navigation)window.__dzhzRunLandingStarted=false;
+    clearTimeout(state.landingTimer);state.landingTimer=0;
+    state.landing=null;
   }
   function onRoute(){pause();deactivate();cancelLanding();state.failedMap=null;state.landingAttempts=0;resume();}
   function onClick(event){
@@ -673,6 +687,7 @@
     if(state.destroyed)return;
     pause();deactivate();state.destroyed=true;
     cancelLanding();
+    if(entryTasks.wake===schedule)entryTasks.wake=null;
     if(state.gestureSnapshots.size||state.styleSnapshots.size){
       // Keep only pending map snapshots; disabling must not leave background work.
       window.__dzhzRunUiRecovery={version:2,gestures:Array.from(state.gestureSnapshots.values()),styles:Array.from(state.styleSnapshots.values())};
@@ -796,6 +811,7 @@
     style.textContent=css;
   }
   window.__dzhzRunUi={updateTheme:updateTheme,destroy:destroy};
+  entryTasks.wake=schedule;
   document.addEventListener('click',onClick,true);
   document.addEventListener('keydown',onKey);
   document.addEventListener('visibilitychange',visibility);

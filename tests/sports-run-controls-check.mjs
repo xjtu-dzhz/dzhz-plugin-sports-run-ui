@@ -117,19 +117,21 @@ function setupSchool(options) {
   window.originalMapStatus = { dragEnable: false, zoomEnable: false, doubleClickZoom: true, touchZoom: false, rotateEnable: true, pitchEnable: true };
   window.currentMapStatus = { ...originalMapStatus };
   window.toasts = []; window.reLaunchCalls = []; window.navigationFailures = [];
-  window.schoolEntryCalls = []; window.schoolClocks = [];
+  window.schoolEntryCalls = []; window.schoolClocks = []; window.locationCompletions = [];
+  window.navigationCompletions = [];
   vm.handleStart = () => { schoolEntryCalls.push("home-button"); vm.showTips = true; };
   vm.getLocation = () => {
     schoolEntryCalls.push("location");
     return new Promise(resolve => {
       window.resolveSchoolLocation = result => {
         if (result) {
-          store.map.mapInfo.latitude = 34.25;
-          store.map.mapInfo.longitude = 108.98;
+          store.map.mapInfo.latitude = result.latitude ?? 34.25;
+          store.map.mapInfo.longitude = result.longitude ?? 108.98;
           schoolEntryCalls.push("location-ready");
         }
         resolve(result);
       };
+      locationCompletions.push(window.resolveSchoolLocation);
       if (!options.locationDeferred) resolveSchoolLocation(!options.locationFailure);
     });
   };
@@ -168,8 +170,12 @@ function setupSchool(options) {
         vm.showTips = true;
         document.querySelector(".run__start-btn")?.remove();
         location.hash = value.url;
+        value.success?.();
       };
-      if (options.navigationDeferred) window.resolveSchoolNavigation = result => result ? complete() : value.fail();
+      if (options.navigationDeferred) {
+        window.resolveSchoolNavigation = result => result ? complete() : value.fail();
+        navigationCompletions.push(window.resolveSchoolNavigation);
+      }
       else complete();
     },
   };
@@ -851,6 +857,49 @@ try {
     assert.deepEqual(await evaluate("[vm.isStart,vm.runTime]"), [running, 35]);
   }
 
+  for (const action of ["config", "exit", "destroy", "timeout"]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+    await inject();
+    await until("locationCompletions.length===1", "The first school location task starts");
+    if (action === "config") await evaluate("store.map.mapInfo.config.run_zone_id=11");
+    if (action === "exit") {
+      await evaluate("location.hash='/pages/other/index'");
+      await wait(100);
+      await evaluate("location.hash='/pages/run/index'");
+    }
+    if (action === "destroy") {
+      await evaluate("window.__dzhzRunUi.destroy()");
+      await inject();
+    }
+    if (action === "timeout") {
+      await evaluate("Object.defineProperty(performance,'now',{value:()=>1000000});vm.showTips=true");
+      await until("toasts.length===1", "Entry location times out");
+      await evaluate("window.__dzhzRunUi.destroy()");
+      await inject();
+    }
+    await wait(200);
+    assert.equal(await evaluate("locationCompletions.length"), 1, `An outstanding school task blocks overlapping GPS after ${action}`);
+    assert.equal(await evaluate("reLaunchCalls.length"), 0);
+    await evaluate("locationCompletions[0]({latitude:34.2,longitude:108.9})");
+    await until("locationCompletions.length===2", "A fresh visit/config initializes only after the old school write settles");
+    assert.equal(await evaluate("reLaunchCalls.length"), 0, "Old coordinates cannot trigger navigation for the new visit");
+    await evaluate("locationCompletions[1]({latitude:34.3,longitude:109})");
+    await active();
+    assert.deepEqual(await evaluate("[store.map.mapInfo.latitude,store.map.mapInfo.longitude]"), [34.3, 109]);
+    assert.equal(await evaluate("reLaunchCalls.length"), 1);
+  }
+
+  await fresh({ home: true, locationDeferred: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+  await inject();
+  await until("locationCompletions.length===1", "A value snapshot is captured before GPS");
+  await evaluate("locationCompletions[0](true);store.map.mapInfo.config.term_id=5001");
+  await until("locationCompletions.length===2", "An in-place config change during completion requires fresh initialization");
+  assert.equal(await evaluate("reLaunchCalls.length"), 0);
+  await evaluate("locationCompletions[1](true)");
+  await active();
+
   await fresh({ home: true, navigationDeferred: true });
   await evaluate("store.map.mapInfo.config={term_id:5000}");
   await inject();
@@ -886,6 +935,41 @@ try {
     await evaluate("document.body.insertAdjacentHTML('beforeend','<button class=\"run__start-btn\">学校首页</button>');location.hash='/pages/run/index'");
     await wait(200);
     assert.equal(await evaluate("reLaunchCalls.length"), 2, "Successful navigation retains the one-shot latch on return home");
+  }
+
+  for (const action of ["exit", "destroy", "config"]) {
+    for (const success of [false, true]) {
+      await fresh({ home: true, navigationDeferred: true });
+      await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+      await inject();
+      await until("navigationCompletions.length===1", "The SDK accepts a deferred navigation");
+      if (action === "exit") {
+        await evaluate("location.hash='/pages/other/index'");
+        await wait(100);
+        await evaluate("location.hash='/pages/run/index'");
+      }
+      if (action === "destroy") {
+        await evaluate("window.__dzhzRunUi.destroy()");
+        await inject();
+      }
+      if (action === "config") await evaluate("store.map.mapInfo.config.run_zone_id=11");
+      await inject({ ...theme, dark: true });
+      await wait(200);
+      assert.equal(await evaluate("reLaunchCalls.length"), 1, `Pending SDK navigation retains ownership after ${action}`);
+      assert.equal(await evaluate("locationCompletions.length"), 1, "No replacement initialization overlaps the accepted navigation");
+      await evaluate(`navigationCompletions[0](${success})`);
+      if (success) {
+        await active();
+        assert.equal(await evaluate("reLaunchCalls.length"), 1, "Late SDK success completes its single accepted navigation");
+      } else {
+        await until("navigationCompletions.length===2", "A confirmed SDK failure permits a new attempt");
+        await evaluate("navigationFailures[0]()");
+        await inject();
+        assert.equal(await evaluate("reLaunchCalls.length"), 2, "An old failure cannot release its replacement's ownership");
+        await evaluate("navigationCompletions[1](true)");
+        await active();
+      }
+    }
   }
 
   for (const unknownState of ["undefined", "null", "'false'"]) {
