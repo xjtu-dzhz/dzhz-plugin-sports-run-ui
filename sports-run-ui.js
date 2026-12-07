@@ -13,7 +13,7 @@
   try{memory=JSON.parse(localStorage.getItem(memoryKey)||'{}')||{};}catch(e){}
   if(typeof memory!=='object'||Array.isArray(memory))memory={};
   var state={
-    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,attempt:0,landingAttempts:0,generation:0,
+    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,attempt:0,navigationAttempts:0,generation:0,
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
     map:null,failedMap:null,gestureSnapshots:new Map(),pending:null,locateRequest:0,themeKey:'',dark:false,
@@ -383,9 +383,9 @@
     if(!cfg||!document.querySelector('.run__start-btn')||!vm||typeof vm.isStart!=='boolean'||vm.loading!==false||
       !window.uni||typeof uni.reLaunch!=='function')return;
     if(!request){
-      if(window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
+      if(window.__dzhzRunLandingStarted||state.navigationAttempts>=3)return;
       if(!unfinished(vm)&&typeof vm.getLocation!=='function')return;
-      window.__dzhzRunLandingStarted=true;state.landingAttempts++;
+      window.__dzhzRunLandingStarted=true;
       request={vm:vm,config:cfg,configKey:ruleConfig(),pending:!unfinished(vm),deadline:performance.now()+8000};
       state.landing=request;
       if(request.pending){
@@ -418,7 +418,7 @@
     }
     state.landing=null;
     var navigation={};
-    entryTasks.navigation=navigation;
+    entryTasks.navigation=navigation;state.navigationAttempts++;
     var completed=function(success){
       if(entryTasks.navigation!==navigation)return;
       entryTasks.navigation=null;
@@ -596,7 +596,7 @@
   }
   function scheduleRetry(){
     if(state.bootstrap||document.hidden||!supportedRoute()||state.attempt>=retries.length)return;
-    if(route()==='/pages/run/index'&&state.landingAttempts>=3)return;
+    if(route()==='/pages/run/index'&&state.navigationAttempts>=3)return;
     state.bootstrap=setTimeout(function(){state.bootstrap=0;schedule();},retries[state.attempt++]);
   }
   function refresh(){
@@ -640,7 +640,7 @@
     clearTimeout(state.landingTimer);state.landingTimer=0;
     state.landing=null;
   }
-  function onRoute(){pause();deactivate();cancelLanding();state.failedMap=null;state.landingAttempts=0;resume();}
+  function onRoute(){pause();deactivate();cancelLanding();state.failedMap=null;state.navigationAttempts=0;resume();}
   function onClick(event){
     if(document.hidden||!state.active)return;
     var target=event.target&&event.target.closest?event.target:null;

@@ -948,6 +948,23 @@ try {
   await evaluate("locationCompletions[1](true)");
   await active();
 
+  for (const resumeRun of [false, true]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+    await inject();
+    await until("locationCompletions.length===1", "Configuration changes begin with an owned location task");
+    for (let index = 0; index < 4; index++) {
+      await evaluate(`store.map.mapInfo.config.run_zone_id++;locationCompletions[${index}](true)`);
+      await until(`locationCompletions.length===${index + 2}`, "Discarded initialization does not consume the navigation budget");
+      assert.equal(await evaluate("reLaunchCalls.length"), 0);
+    }
+    if (resumeRun) await evaluate("vm.isStart=false;vm.runTime=35");
+    await evaluate("locationCompletions[4](true)");
+    await active();
+    assert.equal(await evaluate("reLaunchCalls.length"), 1, "Stable configuration still permits its first navigation after repeated invalidation");
+    assert.equal(await evaluate("schoolClocks.length"), resumeRun ? 0 : 2);
+  }
+
   await fresh({ home: true, navigationDeferred: true });
   await evaluate("store.map.mapInfo.config={term_id:5000}");
   await inject();
