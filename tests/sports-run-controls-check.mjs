@@ -30,8 +30,9 @@ function setupSchool(options) {
   document.head.insertAdjacentHTML("beforeend", `<style>
     html,body{margin:0;font:16px sans-serif} uni-app,uni-page-body,uni-page-head{display:block}
     ${options.font ? '@font-face{font-family:DzhzFixture;src:url("/__dzhz-fixture-font")}html,body{font-family:DzhzFixture,sans-serif}' : ""}
-    .runing{height:100vh}.runing-map{position:absolute;inset:44px 0 0;background:#b4d7c9}
-    uni-map{display:block;height:100%}.runing-state{position:absolute;top:44px;left:10px;right:10px;padding:20px;background:white}
+    .runing{height:100vh;position:relative}.runing-map{width:100vw;height:100vh;background:#b4d7c9}
+    uni-map{display:block;position:relative;height:100%}.fixture-map-layer{position:absolute;inset:0;z-index:200;background:#b4d7c9}
+    .runing-state{position:absolute;top:44px;left:10px;right:10px;padding:20px;background:white}
     .runing-handle{position:absolute;bottom:10px;left:10px;right:10px}
     .runing-handle__info{padding:16px}.runing-handle__btns{height:60px;position:relative;display:flex;align-items:center;justify-content:center}
     .runing-handle__btn{height:48px;width:180px;border:0;border-radius:24px;background:#247cff;color:white}
@@ -41,7 +42,7 @@ function setupSchool(options) {
   </style>`);
   document.body.innerHTML = `<uni-app><uni-page-head>学校导航</uni-page-head><uni-page-body>
     <button class="run__start-btn">开始乐跑</button><div class="runing">
-    <div class="runing-map"><uni-map></uni-map></div>
+    <div class="runing-map"><uni-map><div class="fixture-map-layer"></div></uni-map></div>
     <div class="runing-state"><span class="runing-state__num">00:00:00</span></div>
     <div class="runing-handle">
       <div class="runing-handle__tips"><span>自由打卡，可自行安排顺序</span><button class="runing-handle__tips-icon">×</button></div>
@@ -98,7 +99,7 @@ function setupSchool(options) {
     return proxy;
   }
   window.vm = reactive({
-    isStart: false, runTime: 0, showPassSetting: true, showTips: true,
+    isStart: false, runTime: 0, showPassSetting: true, showTips: !options.home, loading: false,
     point: { latitude: 34.25, longitude: 108.98 }, mapCtx: {},
   });
   vm.$watch = (get, changed) => {
@@ -106,7 +107,7 @@ function setupSchool(options) {
     schoolWatchers.add(watcher);
     return () => schoolWatchers.delete(watcher);
   };
-  window.store = reactive({ map: { mapInfo: { config: options.home ? null : {
+  window.store = reactive({ map: { mapInfo: { latitude: options.home ? 0 : 34.25, longitude: options.home ? 0 : 108.98, config: options.home ? null : {
     term_id: 4774, game_id: 18, token: "synthetic-secret-must-not-persist",
     time_rule_arr: [{ start_time: 21600, end_time: 28800, min_distance: 2 }, { start_time: 46800, end_time: 54000, min_distance: 2 }],
   } } } });
@@ -115,11 +116,33 @@ function setupSchool(options) {
   window.mapCalls = []; window.mapStatus = []; window.mapStyles = []; window.currentMapStyle = "amap://styles/custom";
   window.originalMapStatus = { dragEnable: false, zoomEnable: false, doubleClickZoom: true, touchZoom: false, rotateEnable: true, pitchEnable: true };
   window.currentMapStatus = { ...originalMapStatus };
-  window.toasts = []; window.reLaunchCalls = [];
+  window.toasts = []; window.reLaunchCalls = []; window.navigationFailures = [];
+  window.schoolEntryCalls = []; window.schoolClocks = []; window.schoolClockFixes = []; window.locationCompletions = [];
+  window.navigationCompletions = [];
+  vm.handleStart = () => { schoolEntryCalls.push("home-button"); vm.showTips = true; };
+  vm.getLocation = () => {
+    schoolEntryCalls.push("location");
+    return new Promise(resolve => {
+      window.resolveSchoolLocation = result => {
+        if (result) {
+          store.map.mapInfo.latitude = result.latitude ?? 34.25;
+          store.map.mapInfo.longitude = result.longitude ?? 108.98;
+          schoolEntryCalls.push("location-ready");
+        }
+        resolve(result);
+      };
+      locationCompletions.push(window.resolveSchoolLocation);
+      if (!options.locationDeferred) resolveSchoolLocation(!options.locationFailure);
+    });
+  };
+  const entry = document.querySelector(".run__start-btn");
+  if (entry) entry.onclick = () => vm.handleStart();
   window.originalClicks = 0; window.marker = 1;
+  window.schoolRefreshClicks = 0;
+  vm.handleReloadClocks = () => { originalClicks++; schoolRefreshClicks++; };
   window.schoolLocateClicks = 0;
   document.querySelector(".original-locate").onclick = () => originalClicks++;
-  document.querySelector(".original-refresh").onclick = () => originalClicks++;
+  document.querySelector(".original-refresh").onclick = () => vm.handleReloadClocks();
   document.querySelector(".location").onclick = () => schoolLocateClicks++;
   document.querySelector(".modal_green").onclick = () => { vm.showPassSetting = false; };
   document.querySelector(".runing-handle__tips-icon").onclick = () => { vm.showTips = false; };
@@ -133,7 +156,29 @@ function setupSchool(options) {
   document.querySelector("uni-map").__vue__ = mapComponent;
   window.uni = {
     showToast: value => toasts.push(value.title),
-    reLaunch: value => { reLaunchCalls.push(value.url); document.querySelector(".run__start-btn")?.remove(); location.hash = value.url; },
+    reLaunch: value => {
+      reLaunchCalls.push(value.url);
+      navigationFailures.push(value.fail);
+      if (options.navigationFailure) { value.fail(); return; }
+      const complete = () => {
+        // The school run page assigns checkpoints from the initialized store, not the raw GPS result.
+        if (store.map.mapInfo.latitude && store.map.mapInfo.longitude && !vm.isStart && !vm.runTime) {
+          schoolClockFixes.push([store.map.mapInfo.latitude, store.map.mapInfo.longitude]);
+          schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
+          schoolEntryCalls.push("clocks");
+        }
+        schoolEntryCalls.push("navigate");
+        vm.showTips = true;
+        document.querySelector(".run__start-btn")?.remove();
+        location.hash = value.url;
+        value.success?.();
+      };
+      if (options.navigationDeferred) {
+        window.resolveSchoolNavigation = result => result ? complete() : value.fail();
+        navigationCompletions.push(window.resolveSchoolNavigation);
+      }
+      else complete();
+    },
   };
   window.testNow = Date.parse("2026-12-03T04:00:00Z");
   window.Date = class extends Date {
@@ -259,14 +304,26 @@ try {
   await call("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 
-  await fresh({ home: true });
+  await fresh({ home: true, locationDeferred: true });
   assert.equal(await evaluate("!!document.querySelector('#dzhz-run-theme,.dzhz-run-control')"), false);
   await inject();
   assert.deepEqual(await evaluate("reLaunchCalls"), []);
   assert.notEqual(await evaluate("getComputedStyle(document.querySelector('uni-page-head')).display"), "none");
-  await evaluate("store.map.mapInfo.config={term_id:4774,game_id:18,time_rule_arr:[{start_time:21600,end_time:28800,min_distance:2},{start_time:46800,end_time:54000,min_distance:2}]}");
+  await evaluate("vm.loading=true;store.map.mapInfo.config={term_id:4774,game_id:18,time_rule_arr:[{start_time:21600,end_time:28800,min_distance:2},{start_time:46800,end_time:54000,min_distance:2}]}");
+  await wait(300);
+  assert.deepEqual(await evaluate("schoolEntryCalls"), [], "A partial config cannot bypass the school's loading state");
+  await evaluate("vm.loading=false");
+  await until("schoolEntryCalls.length===1", "School location initializes automatically");
+  assert.deepEqual(await evaluate("reLaunchCalls"), [], "Direct entry waits for school coordinates before assigning checkpoints");
+  await inject({ ...theme, dark: true });
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location"], "Repeated injection cannot request duplicate location");
+  await evaluate("resolveSchoolLocation(true)");
   await active();
-  assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"]);
+  await inject();
+  assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"], "Direct entry needs no click on the school home page");
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"]);
+  assert.equal(await evaluate("schoolClocks.length"), 2, "School entry assigns points before the run page opens");
+  assert.equal(await evaluate("vm.isStart"), false, "Entering the page never starts a run");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/normal", "Light mode uses the native light map style");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.dzhz-run-locate')).backgroundColor"), "rgb(237, 241, 245)");
   assert.equal(await evaluate(`(()=>{
@@ -289,7 +346,11 @@ try {
   })()`), true, `Replacement controls fit the mobile viewport without overlap: ${JSON.stringify(await evaluate("['.runing','.runing-handle','.dzhz-run-locate','.runing-handle__btn','.dzhz-run-refresh'].map(selector=>({selector,...document.querySelector(selector).getBoundingClientRect().toJSON()}))"))}`);
   await capture("plugin-lifecycle-light-synthetic");
   await inject({ ...theme, foreground: "#ECEEF2", dark: true });
-  assert.deepEqual(await evaluate("reLaunchCalls"), ["/pages_run/runing"]);
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"], "Theme updates cannot repeat the school entry");
+  await evaluate("document.querySelector('.dzhz-run-refresh').click()");
+  assert.equal(await evaluate("originalClicks"), 1, "Refresh delegates to the school handler and its limits without reloading");
+  assert.equal(await evaluate("schoolClocks.length"), 2);
+  await evaluate("originalClicks=0");
   assert.equal(await evaluate("currentMapStyle"), "amap://styles/dark", "Dark mode uses the native map night style");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.dzhz-run-locate')).backgroundColor"), "rgb(48, 54, 64)");
   await capture("plugin-lifecycle-dark-synthetic");
@@ -454,8 +515,13 @@ try {
     themeLosses+=records.filter(record=>record.oldValue===null).length;
   });stageObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-dzhz-run-ui'],attributeOldValue:true});`);
   const controlsFit = `(()=>{
-    const boxes=[...document.querySelectorAll('.runing-handle__btn,.dzhz-run-control')].map(el=>el.getBoundingClientRect()).sort((a,b)=>a.left-b.left);
-    return boxes.every((box,i)=>box.width>=44&&box.height>=44&&box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&(!i||boxes[i-1].right<=box.left));
+    const controls=[...document.querySelectorAll('.runing-handle__btn,.dzhz-run-control')];
+    const boxes=controls.map(el=>el.getBoundingClientRect()).sort((a,b)=>a.left-b.left);
+    const map=document.querySelector('.runing-map').getBoundingClientRect();
+    const page=document.querySelector('.runing').getBoundingClientRect();
+    return map.width===page.width&&map.height===page.height&&map.x===page.x&&map.y===page.y&&
+      controls.every(el=>{const box=el.getBoundingClientRect();return el.contains(document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2))})&&
+      boxes.every((box,i)=>box.width>=44&&box.height>=44&&box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&(!i||boxes[i-1].right<=box.left));
   })()`;
   for (const width of [320, 390, 768]) {
     await call("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -571,6 +637,22 @@ try {
   await until("!document.documentElement.hasAttribute('data-dzhz-run-ui')", "Unknown school stage still falls back");
   assert.equal(await evaluate("document.querySelector('.standards').hasAttribute('data-dzhz-icon')||document.querySelector('.standards').hasAttribute('aria-label')"), false, "Fallback removes only plugin accessibility/icon attributes");
   await call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+
+  await fresh(); await inject(); await active();
+  await evaluate(`vm.point={latitude:0,longitude:0};vm.latitude=0;vm.longitude=0;
+    vm.realLat=null;vm.realLng=null;document.querySelector('.dzhz-run-locate').click()`);
+  await wait(250);
+  await evaluate("vm.realLat=34.26;vm.realLng=108.99");
+  await until("mapCalls.length===1", "The school's delayed pre-run location completes camera positioning before recorded points exist");
+  assert.deepEqual(await evaluate("mapCalls[0]"), [17, [108.99, 34.26]]);
+  assert.deepEqual(await evaluate("[vm.point.latitude,vm.point.longitude]"), [0, 0], "Camera positioning does not write school run points");
+  assert.equal(await evaluate("vm.isStart"), false, "Reading the pre-run location does not start a run");
+  await evaluate(`vm.realLat=' ';vm.realLng=109;vm.point={latitude:34.25,longitude:108.98};
+    document.querySelector('.dzhz-run-locate').click()`);
+  assert.deepEqual(await evaluate("mapCalls.at(-1)"), [17, [108.98, 34.25]], "An invalid live pair falls back to a complete recorded point");
+  await evaluate(`vm.realLat=34.26;vm.realLng=null;vm.point={latitude:null,longitude:null};
+    vm.latitude=34.27;vm.longitude=109.01;document.querySelector('.dzhz-run-locate').click()`);
+  assert.deepEqual(await evaluate("mapCalls.at(-1)"), [17, [109.01, 34.27]], "Camera coordinates come from one complete pair, with map-center fallback");
 
   await fresh({ noMap: true }); await inject(); await active();
   await evaluate("document.querySelector('.dzhz-run-locate').click()");
@@ -704,13 +786,278 @@ try {
   await evaluate("document.querySelector('.standards').click()");
   await until("vm.showPassSetting&&!vm.showTips&&!document.documentElement.hasAttribute('data-dzhz-run-rules-acknowledged')", "Unavailable storage does not block restoring only rules");
 
-  await fresh({ home: true });
-  await evaluate("store.map.mapInfo.config={term_id:5000};uni.reLaunch=value=>{reLaunchCalls.push(value.url);value.fail()}");
+  await fresh({ home: true, locationFailure: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
   await inject();
   await wait(1000);
-  assert.equal(await evaluate("reLaunchCalls.length"), 3, "Failed school navigation retries are bounded");
+  await inject({ ...theme, dark: true });
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location"], "A failed location request is not automatically repeated");
+  assert.deepEqual(await evaluate("reLaunchCalls"), []);
+  assert.equal(await evaluate("schoolClocks.length"), 0);
+  assert.equal(await evaluate("vm.isStart"), false);
   assert.equal(await evaluate("audit.timers.size"), 0);
   assert.equal(await evaluate("document.documentElement.hasAttribute('data-dzhz-run-ui')"), false);
+  assert.equal(await evaluate("toasts.length"), 1);
+
+  await fresh({ home: true, navigationFailure: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
+  await inject();
+  await wait(1500);
+  assert.equal(await evaluate("reLaunchCalls.length"), 3, "Failed direct navigation has bounded retries");
+  assert.equal(await evaluate("audit.timers.size"), 0);
+
+  for (const action of ["exit", "destroy", "hidden", "timeout", "late", "config"]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("schoolEntryCalls.length===1", "Deferred school location starts");
+    if (action === "exit") await evaluate("location.hash='/pages/other/index'");
+    if (action === "destroy") await evaluate("window.__dzhzRunUi.destroy()");
+    if (action === "hidden") await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'))");
+    if (action === "late") await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(performance,'now',{value:()=>1000000})");
+    if (action === "timeout") await evaluate("Object.defineProperty(performance,'now',{value:()=>1000000});vm.showTips=true");
+    if (action === "config") await evaluate("store.map.mapInfo.config={term_id:5001};vm.loading=true");
+    await wait(100);
+    await evaluate("resolveSchoolLocation(true)");
+    await wait(100);
+    assert.deepEqual(await evaluate("reLaunchCalls"), [], `Late location cannot navigate after ${action}`);
+    if (action === "hidden") {
+      assert.equal(await evaluate("audit.timers.size"), 0, "Background initialization leaves no extension timers");
+      await evaluate("testHidden=false;document.dispatchEvent(new Event('visibilitychange'))");
+      await active();
+      assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"], "Foreground entry reuses the completed school fix");
+    }
+    if (action === "late") {
+      await evaluate("testHidden=false;document.dispatchEvent(new Event('visibilitychange'))");
+      await until("toasts.length===1", "A success received after the deadline remains a timeout on resume");
+      assert.deepEqual(await evaluate("reLaunchCalls"), []);
+      assert.equal(await evaluate("audit.timers.size"), 0);
+    }
+    if (action === "exit" || action === "destroy") {
+      if (action === "exit") await evaluate("location.hash='/pages/run/index'");
+      else await inject();
+      await until("schoolEntryCalls.filter(item=>item==='location').length===2", "Cancelled entry releases the latch for the next visit");
+      await evaluate("resolveSchoolLocation(true)");
+      await active();
+      assert.equal(await evaluate("reLaunchCalls.length"), 1, "A later visit enters exactly once");
+    }
+    if (action === "config") {
+      await evaluate("vm.loading=false");
+      await until("schoolEntryCalls.filter(item=>item==='location').length===2", "New config starts its own initialization");
+      await evaluate("resolveSchoolLocation(true)");
+      await active();
+      assert.equal(await evaluate("schoolClocks.length"), 2);
+    }
+  }
+
+  for (const running of [true, false]) {
+    await fresh({ home: true });
+    await evaluate(`vm.isStart=${running};vm.runTime=35;store.map.mapInfo.config={term_id:5000};vm.getLocation=()=>{throw new Error('Unfinished run must not collect entry GPS')}`);
+    await inject(); await active();
+    assert.deepEqual(await evaluate("schoolEntryCalls"), ["navigate"], "An unfinished run resumes directly without reassigning points");
+    assert.deepEqual(await evaluate("[vm.isStart,vm.runTime]"), [running, 35]);
+  }
+
+  for (const running of [true, false]) {
+    await fresh({ home: true, locationFailure: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("toasts.length===1", "Initial idle-entry location fails");
+    await evaluate(`vm.isStart=${running};vm.runTime=35`);
+    await active();
+    assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "navigate"], "A settled idle failure cannot veto a confirmed unfinished run");
+    assert.equal(await evaluate("schoolClocks.length"), 0);
+  }
+
+  await fresh({ home: true, locationDeferred: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
+  await inject();
+  await until("locationCompletions.length===1", "Location is still owned by the school");
+  await evaluate("vm.isStart=true;vm.runTime=35");
+  await wait(150);
+  assert.equal(await evaluate("reLaunchCalls.length"), 0, "Resuming a run still waits for outstanding SDK work to settle");
+  await evaluate("locationCompletions[0](false)");
+  await active();
+  assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "navigate"]);
+
+  for (const valid of [false, true]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("locationCompletions.length===1", "The entry position can change between promise settlement and navigation");
+    await evaluate(`(()=>{
+      locationCompletions[0](true);
+      queueMicrotask(()=>{
+        store.map.mapInfo.latitude=${valid ? 34.3 : 0};
+        store.map.mapInfo.longitude=${valid ? 109 : 0};
+      });
+    })()`);
+    if (valid) {
+      await active();
+      assert.deepEqual(await evaluate("schoolClockFixes"), [[34.3, 109]], "The school consumes its current valid position when assigning points");
+    } else {
+      await until("toasts.length===1", "Coordinates cleared after settlement preserve the school home page");
+      assert.deepEqual(await evaluate("reLaunchCalls"), [], "Navigation revalidates the current coordinate pair");
+      assert.equal(await evaluate("audit.timers.size"), 0);
+      await evaluate("vm.isStart=true;vm.runTime=35");
+      await active();
+      assert.equal(await evaluate("reLaunchCalls.length"), 1, "An invalid idle fix does not block a subsequently confirmed unfinished run");
+    }
+  }
+
+  for (const action of ["config", "exit", "destroy", "timeout"]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+    await inject();
+    await until("locationCompletions.length===1", "The first school location task starts");
+    if (action === "config") await evaluate("store.map.mapInfo.config.run_zone_id=11");
+    if (action === "exit") {
+      await evaluate("location.hash='/pages/other/index'");
+      await wait(100);
+      await evaluate("location.hash='/pages/run/index'");
+    }
+    if (action === "destroy") {
+      await evaluate("window.__dzhzRunUi.destroy()");
+      await inject();
+    }
+    if (action === "timeout") {
+      await evaluate("Object.defineProperty(performance,'now',{value:()=>1000000});vm.showTips=true");
+      await until("toasts.length===1", "Entry location times out");
+      await evaluate("window.__dzhzRunUi.destroy()");
+      await inject();
+    }
+    await wait(200);
+    assert.equal(await evaluate("locationCompletions.length"), 1, `An outstanding school task blocks overlapping GPS after ${action}`);
+    assert.equal(await evaluate("reLaunchCalls.length"), 0);
+    await evaluate("locationCompletions[0]({latitude:34.2,longitude:108.9})");
+    await until("locationCompletions.length===2", "A fresh visit/config initializes only after the old school write settles");
+    assert.equal(await evaluate("reLaunchCalls.length"), 0, "Old coordinates cannot trigger navigation for the new visit");
+    await evaluate("locationCompletions[1]({latitude:34.3,longitude:109})");
+    await active();
+    assert.deepEqual(await evaluate("[store.map.mapInfo.latitude,store.map.mapInfo.longitude]"), [34.3, 109]);
+    assert.equal(await evaluate("reLaunchCalls.length"), 1);
+  }
+
+  await fresh({ home: true, locationDeferred: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+  await inject();
+  await until("locationCompletions.length===1", "A value snapshot is captured before GPS");
+  await evaluate("locationCompletions[0](true);store.map.mapInfo.config.term_id=5001");
+  await until("locationCompletions.length===2", "An in-place config change during completion requires fresh initialization");
+  assert.equal(await evaluate("reLaunchCalls.length"), 0);
+  await evaluate("locationCompletions[1](true)");
+  await active();
+
+  for (const resumeRun of [false, true]) {
+    await fresh({ home: true, locationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+    await inject();
+    await until("locationCompletions.length===1", "Configuration changes begin with an owned location task");
+    for (let index = 0; index < 4; index++) {
+      await evaluate(`store.map.mapInfo.config.run_zone_id++;locationCompletions[${index}](true)`);
+      await until(`locationCompletions.length===${index + 2}`, "Discarded initialization does not consume the navigation budget");
+      assert.equal(await evaluate("reLaunchCalls.length"), 0);
+    }
+    if (resumeRun) await evaluate("vm.isStart=false;vm.runTime=35");
+    await evaluate("locationCompletions[4](true)");
+    await active();
+    assert.equal(await evaluate("reLaunchCalls.length"), 1, "Stable configuration still permits its first navigation after repeated invalidation");
+    assert.equal(await evaluate("schoolClocks.length"), resumeRun ? 0 : 2);
+  }
+
+  await fresh({ home: true, navigationDeferred: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
+  await inject();
+  await until("reLaunchCalls.length===1", "The first direct navigation is issued");
+  await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'));resolveSchoolNavigation(false)");
+  await wait(100);
+  assert.equal(await evaluate("audit.timers.size"), 0, "A background navigation failure only releases its attempt");
+  await evaluate("testHidden=false;document.dispatchEvent(new Event('visibilitychange'))");
+  await until("reLaunchCalls.length===2", "Foreground resume retries a failed background navigation");
+  await evaluate("navigationFailures[0]()");
+  await inject({ ...theme, dark: true });
+  assert.equal(await evaluate("reLaunchCalls.length"), 2, "An old navigation failure cannot release a newer attempt");
+  await evaluate("resolveSchoolNavigation(true)");
+  await active();
+
+  for (const action of ["exit", "destroy"]) {
+    await fresh({ home: true, navigationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("reLaunchCalls.length===1", "Navigation remains pending before cancellation");
+    if (action === "exit") await evaluate("location.hash='/pages/other/index'");
+    else await evaluate("window.__dzhzRunUi.destroy()");
+    await wait(100);
+    await evaluate("navigationFailures[0]()");
+    if (action === "exit") await evaluate("location.hash='/pages/run/index'");
+    else await inject();
+    await until("reLaunchCalls.length===2", "Cancelled navigation releases its latch even after teardown");
+    await evaluate("navigationFailures[0]()");
+    await inject({ ...theme, dark: true });
+    assert.equal(await evaluate("reLaunchCalls.length"), 2, "An abandoned navigation cannot release its replacement");
+    await evaluate("resolveSchoolNavigation(true)");
+    await active();
+    await evaluate("document.body.insertAdjacentHTML('beforeend','<button class=\"run__start-btn\">学校首页</button>');location.hash='/pages/run/index'");
+    await wait(200);
+    assert.equal(await evaluate("reLaunchCalls.length"), 2, "Successful navigation retains the one-shot latch on return home");
+  }
+
+  for (const action of ["exit", "destroy", "config"]) {
+    for (const success of [false, true]) {
+      await fresh({ home: true, navigationDeferred: true });
+      await evaluate("store.map.mapInfo.config={term_id:5000,run_zone_id:10}");
+      await inject();
+      await until("navigationCompletions.length===1", "The SDK accepts a deferred navigation");
+      if (action === "exit") {
+        await evaluate("location.hash='/pages/other/index'");
+        await wait(100);
+        await evaluate("location.hash='/pages/run/index'");
+      }
+      if (action === "destroy") {
+        await evaluate("window.__dzhzRunUi.destroy()");
+        await inject();
+      }
+      if (action === "config") await evaluate("store.map.mapInfo.config.run_zone_id=11");
+      await inject({ ...theme, dark: true });
+      await wait(200);
+      assert.equal(await evaluate("reLaunchCalls.length"), 1, `Pending SDK navigation retains ownership after ${action}`);
+      assert.equal(await evaluate("locationCompletions.length"), 1, "No replacement initialization overlaps the accepted navigation");
+      await evaluate(`navigationCompletions[0](${success})`);
+      if (success) {
+        await active();
+        assert.equal(await evaluate("reLaunchCalls.length"), 1, "Late SDK success completes its single accepted navigation");
+      } else {
+        await until("navigationCompletions.length===2", "A confirmed SDK failure permits a new attempt");
+        await evaluate("navigationFailures[0]()");
+        await inject();
+        assert.equal(await evaluate("reLaunchCalls.length"), 2, "An old failure cannot release its replacement's ownership");
+        await evaluate("navigationCompletions[1](true)");
+        await active();
+      }
+    }
+  }
+
+  for (const unknownState of ["undefined", "null", "'false'"]) {
+    await fresh({ home: true });
+    await evaluate(`vm.isStart=${unknownState};store.map.mapInfo.config={term_id:5000}`);
+    await inject();
+    await wait(200);
+    assert.deepEqual(await evaluate("[schoolEntryCalls,reLaunchCalls]"), [[], []], "Unknown running state preserves the school home page");
+    await evaluate("vm.isStart=false");
+    await active();
+    assert.equal(await evaluate("reLaunchCalls.length"), 1, "Confirmed idle state can initialize and enter normally");
+  }
+
+  await fresh();
+  await evaluate(`const row=document.querySelector('.runing-handle__btns');
+    row.insertBefore(document.querySelector('.original-refresh'),row.firstChild);`);
+  await inject(); await active();
+  await evaluate("document.querySelector('.dzhz-run-refresh').click()");
+  assert.deepEqual(await evaluate("[schoolRefreshClicks,originalClicks]"), [1, 1], "Swapped icons still dispatch only the named school refresh action");
+  await evaluate("vm.handleReloadClocks=null;document.querySelector('.dzhz-run-refresh').click()");
+  await until("!document.querySelector('.dzhz-run-refresh,.dzhz-run-locate')", "An unknown refresh handler restores both school side controls");
+  assert.equal(await evaluate(`[...document.querySelectorAll('.runing-handle__btns-icon')].every(el=>getComputedStyle(el).display!=='none')`), true);
+  assert.equal(await evaluate("schoolRefreshClicks"), 1, "A stale custom refresh cannot invoke an unknown handler");
 
   await fresh(); await inject(); await active();
   await evaluate(`window.previousMap=mapComponent._map;

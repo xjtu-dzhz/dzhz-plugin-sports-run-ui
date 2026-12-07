@@ -13,13 +13,15 @@
   try{memory=JSON.parse(localStorage.getItem(memoryKey)||'{}')||{};}catch(e){}
   if(typeof memory!=='object'||Array.isArray(memory))memory={};
   var state={
-    frame:0,bootstrap:0,clock:0,locateTimer:0,attempt:0,landingAttempts:0,generation:0,
+    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,attempt:0,navigationAttempts:0,generation:0,
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
     map:null,failedMap:null,gestureSnapshots:new Map(),pending:null,locateRequest:0,themeKey:'',dark:false,
     styleSnapshots:new Map(),
     configKey:'',rulesText:'',tipsText:'',prompted:{},darkReaderWasEnabled:false
   };
+  // School SDK calls cannot be cancelled; retain their ownership across reinjection.
+  var entryTasks=window.__dzhzRunEntryTasks||(window.__dzhzRunEntryTasks={location:null,navigation:null,wake:null});
   var recovery=window.__dzhzRunUiRecovery;
   if(recovery&&(recovery.version===1||recovery.version===2)){
     var gestures=recovery.version===1?(recovery.gestures?[recovery.gestures]:[]):recovery.gestures;
@@ -41,9 +43,14 @@
   function pageVm(){
     try{var pages=getCurrentPages();return pages[pages.length-1].$vm;}catch(e){return null;}
   }
+  function mapInfo(){
+    try{
+      return document.querySelector('uni-app').__vue__.$store.state.map.mapInfo;
+    }catch(e){return null;}
+  }
   function config(){
     try{
-      var value=document.querySelector('uni-app').__vue__.$store.state.map.mapInfo.config;
+      var value=mapInfo().config;
       return value&&typeof value==='object'&&!Array.isArray(value)?value:null;
     }catch(e){return null;}
   }
@@ -306,16 +313,21 @@
     if(map){state.failedMap=map;schedule();}
     notify(message);
   }
+  function validCoordinates(latitude,longitude){
+    if(![latitude,longitude].every(function(value){
+      return typeof value==='number'||typeof value==='string'&&value.trim()!=='';
+    }))return false;
+    var lat=Number(latitude),lng=Number(longitude);
+    return Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180&&!(lat===0&&lng===0);
+  }
   function tryLocate(value){
     if(!state.pending)return;
     var requestId=state.pending.id;
     var vm=state.vm,map=mapFor(value),point=vm.point||{};
-    var lat=point.latitude==null?vm.latitude:point.latitude;
-    var lng=point.longitude==null?vm.longitude:point.longitude;
-    var latitude=Number(lat),longitude=Number(lng);
-    var valid=lat!==null&&lat!==''&&lat!==undefined&&lng!==null&&lng!==''&&lng!==undefined&&
-      Number.isFinite(latitude)&&Number.isFinite(longitude)&&Math.abs(latitude)<=90&&Math.abs(longitude)<=180&&
-      !(latitude===0&&longitude===0);
+    var fix=[[vm.realLat,vm.realLng],[point.latitude,point.longitude],[vm.latitude,vm.longitude]].find(function(pair){
+      return validCoordinates(pair[0],pair[1]);
+    });
+    var latitude=fix?Number(fix[0]):NaN,longitude=fix?Number(fix[1]):NaN,valid=!!fix;
     if(valid&&canLocate(map)){
       var generation=state.generation;
       try{
@@ -344,12 +356,80 @@
     tryLocate(value);
   }
   function openRunningPage(){
-    if(route()!=='/pages/run/index'||window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
-    if(!config()||!document.querySelector('.run__start-btn')||!window.uni||typeof uni.reLaunch!=='function')return;
-    window.__dzhzRunLandingStarted=true;state.landingAttempts++;
-    try{uni.reLaunch({url:'/pages_run/runing',fail:function(){
-      window.__dzhzRunLandingStarted=false;scheduleRetry();
-    }});}catch(e){window.__dzhzRunLandingStarted=false;scheduleRetry();}
+    if(route()!=='/pages/run/index')return;
+    var vm=state.vm,cfg=config(),request=state.landing;
+    if(request&&!entryMatches(request,vm,cfg)){
+      cancelLanding();request=null;
+    }
+    if(entryTasks.navigation||entryTasks.location&&entryTasks.location!==request)return;
+    if(request){
+      if(request.pending){
+        if(performance.now()<request.deadline){
+          if(!state.landingTimer)state.landingTimer=setTimeout(function(){
+            state.landingTimer=0;schedule();
+          },request.deadline-performance.now());
+          return;
+        }
+        request.pending=false;request.failed=true;
+        try{if(window.uni&&typeof uni.hideLoading==='function')uni.hideLoading();}catch(e){}
+      }
+      clearTimeout(state.landingTimer);state.landingTimer=0;
+      if(!entryTasks.location&&vm&&typeof vm.isStart==='boolean'&&unfinished(vm))request.failed=false;
+      if(request.failed){
+        if(!request.notified){request.notified=true;notify('学校定位尚未就绪，请在学校页面重试');}
+        return;
+      }
+    }
+    if(!cfg||!document.querySelector('.run__start-btn')||!vm||typeof vm.isStart!=='boolean'||vm.loading!==false||
+      !window.uni||typeof uni.reLaunch!=='function')return;
+    if(!request){
+      if(window.__dzhzRunLandingStarted||state.navigationAttempts>=3)return;
+      if(!unfinished(vm)&&typeof vm.getLocation!=='function')return;
+      window.__dzhzRunLandingStarted=true;
+      request={vm:vm,config:cfg,configKey:ruleConfig(),pending:!unfinished(vm),deadline:performance.now()+8000};
+      state.landing=request;
+      if(request.pending){
+        entryTasks.location=request;
+        // Use the school's coordinate conversion/store update before its run page assigns points.
+        var settle=function(result){
+          if(entryTasks.location!==request)return;
+          entryTasks.location=null;
+          if(state.destroyed||state.landing!==request||!entryMatches(request,pageVm(),config())||route()!=='/pages/run/index'){
+            if(state.landing===request)state.landing=null;
+            window.__dzhzRunLandingStarted=false;
+            if(entryTasks.wake)entryTasks.wake();
+            return;
+          }
+          var info=mapInfo();
+          request.pending=false;
+          request.failed=performance.now()>=request.deadline||!result||!info||!validCoordinates(info.latitude,info.longitude);
+          clearTimeout(state.landingTimer);state.landingTimer=0;
+          if(entryTasks.wake)entryTasks.wake();
+        };
+        try{Promise.resolve(vm.getLocation()).then(settle,function(){settle(null);});}catch(e){settle(null);}
+        schedule();return;
+      }
+    }
+    if(!entryMatches(request,pageVm(),config())){cancelLanding();schedule();return;}
+    // The school run page consumes its current store position, which may have changed since GPS settled.
+    var currentInfo=mapInfo();
+    if(!unfinished(vm)&&(!currentInfo||!validCoordinates(currentInfo.latitude,currentInfo.longitude))){
+      request.failed=true;schedule();return;
+    }
+    state.landing=null;
+    var navigation={};
+    entryTasks.navigation=navigation;state.navigationAttempts++;
+    var completed=function(success){
+      if(entryTasks.navigation!==navigation)return;
+      entryTasks.navigation=null;
+      window.__dzhzRunLandingStarted=success;
+      if(entryTasks.wake)entryTasks.wake();
+    };
+    try{uni.reLaunch({url:'/pages_run/runing',success:function(){completed(true);},fail:function(){completed(false);}});}
+    catch(e){completed(false);}
+  }
+  function entryMatches(request,vm,cfg){
+    return request.vm===vm&&request.config===cfg&&request.configKey===ruleConfig();
   }
   function windows(){
     var cfg=config();
@@ -396,7 +476,8 @@
   }
   function activate(value,map){
     var locate=value.row.querySelector('.dzhz-run-locate');
-    var customLocate=!map||map!==state.failedMap&&canLocate(map);
+    var canRefresh=typeof state.vm.handleReloadClocks==='function';
+    var customLocate=(value.originals.length<2||canRefresh)&&(!map||map!==state.failedMap&&canLocate(map));
     if(customLocate){
       ensureButton(value.row,'locate','回到当前位置');
       if(value.originals[0])value.originals[0].setAttribute('data-dzhz-replaced','locate');
@@ -406,13 +487,16 @@
       if(value.originals[0])value.originals[0].removeAttribute('data-dzhz-replaced');
     }
     var refresh=value.row.querySelector('.dzhz-run-refresh');
-    if(!unfinished(state.vm)&&value.originals.length===2){
+    if(!unfinished(state.vm)&&value.originals.length===2&&canRefresh){
       ensureButton(value.row,'refresh','刷新打卡点');
       value.originals[1].setAttribute('data-dzhz-replaced','refresh');
     }else{
       if(refresh)refresh.remove();
     }
-    if(value.originals[1])value.originals[1].setAttribute('data-dzhz-replaced','refresh');
+    if(value.originals[1]){
+      if(canRefresh)value.originals[1].setAttribute('data-dzhz-replaced','refresh');
+      else value.originals[1].removeAttribute('data-dzhz-replaced');
+    }
     if(!value.row.hasAttribute('data-dzhz-locate'))value.row.setAttribute('data-dzhz-locate','1');
     var count=String(value.buttons.length);
     if(value.row.getAttribute('data-dzhz-actions')!==count)value.row.setAttribute('data-dzhz-actions',count);
@@ -474,7 +558,7 @@
       state.unwatch=function(){stops.forEach(function(stop){if(typeof stop==='function')stop();});};
       try{
         stops.push(vm.$watch(function(){
-          return JSON.stringify([vm.isStart,vm.btnState,Number(vm.runTime||0)>0,vm.showPassSetting,vm.showTips]);
+          return JSON.stringify([vm.isStart,vm.btnState,Number(vm.runTime||0)>0,vm.showPassSetting,vm.showTips,vm.loading]);
         },schedule));
         stops.push(vm.$watch(ruleConfig,schedule));
       }catch(e){state.unwatch();state.unwatch=null;}
@@ -512,7 +596,7 @@
   }
   function scheduleRetry(){
     if(state.bootstrap||document.hidden||!supportedRoute()||state.attempt>=retries.length)return;
-    if(route()==='/pages/run/index'&&state.landingAttempts>=3)return;
+    if(route()==='/pages/run/index'&&state.navigationAttempts>=3)return;
     state.bootstrap=setTimeout(function(){state.bootstrap=0;schedule();},retries[state.attempt++]);
   }
   function refresh(){
@@ -543,6 +627,7 @@
     cancelAnimationFrame(state.frame);state.frame=0;
     clearTimeout(state.bootstrap);state.bootstrap=0;
     clearTimeout(state.clock);state.clock=0;
+    clearTimeout(state.landingTimer);state.landingTimer=0;
     stopLocate();observer.disconnect();state.observed=undefined;state.observedState=undefined;
     state.observedHandle=undefined;state.observedButtons=undefined;state.modal=null;
     if(state.unwatch)state.unwatch();
@@ -550,7 +635,12 @@
   }
   function resume(){state.attempt=0;if(!document.hidden)schedule();}
   function visibility(){if(document.hidden)pause();else resume();}
-  function onRoute(){pause();deactivate();state.failedMap=null;state.landingAttempts=0;resume();}
+  function cancelLanding(){
+    if(state.landing&&!entryTasks.location&&!entryTasks.navigation)window.__dzhzRunLandingStarted=false;
+    clearTimeout(state.landingTimer);state.landingTimer=0;
+    state.landing=null;
+  }
+  function onRoute(){pause();deactivate();cancelLanding();state.failedMap=null;state.navigationAttempts=0;resume();}
   function onClick(event){
     if(document.hidden||!state.active)return;
     var target=event.target&&event.target.closest?event.target:null;
@@ -572,7 +662,11 @@
     if(!button||!value.row.contains(button)){schedule();return;}
     event.preventDefault();event.stopImmediatePropagation();
     if(button.classList.contains('dzhz-run-locate'))startLocate(button,value);
-    else if(!unfinished(state.vm))location.reload();
+    else if(!unfinished(state.vm)){
+      // Call the named school action rather than guessing an icon's handler from its position.
+      if(typeof state.vm.handleReloadClocks==='function')state.vm.handleReloadClocks();
+      else schedule();
+    }
   }
   function accessible(el,label){
     var owned=el.getAttribute('data-dzhz-accessible');
@@ -598,6 +692,8 @@
   function destroy(){
     if(state.destroyed)return;
     pause();deactivate();state.destroyed=true;
+    cancelLanding();
+    if(entryTasks.wake===schedule)entryTasks.wake=null;
     if(state.gestureSnapshots.size||state.styleSnapshots.size){
       // Keep only pending map snapshots; disabling must not leave background work.
       window.__dzhzRunUiRecovery={version:2,gestures:Array.from(state.gestureSnapshots.values()),styles:Array.from(state.styleSnapshots.values())};
@@ -638,7 +734,9 @@
       rule('.runing-state,.runing-handle__nav','background:'+card+'!important')+
       rule('.runing-state,.u-model,.runing-handle__tips','border-radius:20px!important')+
       rule('.runing-handle__item-label','color:'+fg+'!important')+
-      rule('.runing','--dzhz-run-inset:10px;box-sizing:border-box!important;height:100%!important;height:100dvh!important;min-height:0!important;display:flex!important;flex-direction:column!important;gap:12px;padding:10px!important;padding:max(10px,env(safe-area-inset-top,0px)) max(10px,env(safe-area-inset-right,0px)) max(10px,env(safe-area-inset-bottom,0px)) max(10px,env(safe-area-inset-left,0px))!important')+
+      rule('.runing','--dzhz-run-inset:10px;position:relative!important;box-sizing:border-box!important;height:100%!important;height:100dvh!important;min-height:0!important;display:flex!important;flex-direction:column!important;gap:12px;padding:10px!important;padding:max(10px,env(safe-area-inset-top,0px)) max(10px,env(safe-area-inset-right,0px)) max(10px,env(safe-area-inset-bottom,0px)) max(10px,env(safe-area-inset-left,0px))!important')+
+      rule('.runing-map','position:absolute!important;inset:0!important;width:auto!important;height:auto!important;min-height:0!important;z-index:0!important')+
+      rule('.runing-map uni-map','width:100%!important;height:100%!important')+
       rule('.runing-state','position:relative!important;top:auto!important;left:auto!important;right:auto!important;margin:0!important;flex-shrink:0;z-index:1;flex-wrap:wrap;gap:8px')+
       rule('.runing-state__item','flex:1 1 5.5rem!important;min-width:0!important')+
       rule('.runing-state__num','font-size:1.5rem!important;line-height:1.2!important;white-space:normal!important;overflow-wrap:anywhere')+
@@ -719,6 +817,7 @@
     style.textContent=css;
   }
   window.__dzhzRunUi={updateTheme:updateTheme,destroy:destroy};
+  entryTasks.wake=schedule;
   document.addEventListener('click',onClick,true);
   document.addEventListener('keydown',onKey);
   document.addEventListener('visibilitychange',visibility);
