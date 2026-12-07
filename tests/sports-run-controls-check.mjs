@@ -116,7 +116,7 @@ function setupSchool(options) {
   window.mapCalls = []; window.mapStatus = []; window.mapStyles = []; window.currentMapStyle = "amap://styles/custom";
   window.originalMapStatus = { dragEnable: false, zoomEnable: false, doubleClickZoom: true, touchZoom: false, rotateEnable: true, pitchEnable: true };
   window.currentMapStatus = { ...originalMapStatus };
-  window.toasts = []; window.reLaunchCalls = [];
+  window.toasts = []; window.reLaunchCalls = []; window.navigationFailures = [];
   window.schoolEntryCalls = []; window.schoolClocks = [];
   vm.handleStart = () => { schoolEntryCalls.push("home-button"); vm.showTips = true; };
   vm.getLocation = () => {
@@ -154,16 +154,21 @@ function setupSchool(options) {
     showToast: value => toasts.push(value.title),
     reLaunch: value => {
       reLaunchCalls.push(value.url);
+      navigationFailures.push(value.fail);
       if (options.navigationFailure) { value.fail(); return; }
-      // The school run page assigns checkpoints from the initialized store, not the raw GPS result.
-      if (store.map.mapInfo.latitude && store.map.mapInfo.longitude && !vm.isStart) {
-        schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
-        schoolEntryCalls.push("clocks");
-      }
-      schoolEntryCalls.push("navigate");
-      vm.showTips = true;
-      document.querySelector(".run__start-btn")?.remove();
-      location.hash = value.url;
+      const complete = () => {
+        // The school run page assigns checkpoints from the initialized store, not the raw GPS result.
+        if (store.map.mapInfo.latitude && store.map.mapInfo.longitude && !vm.isStart && !vm.runTime) {
+          schoolClocks.push("synthetic-clock-a", "synthetic-clock-b");
+          schoolEntryCalls.push("clocks");
+        }
+        schoolEntryCalls.push("navigate");
+        vm.showTips = true;
+        document.querySelector(".run__start-btn")?.remove();
+        location.hash = value.url;
+      };
+      if (options.navigationDeferred) window.resolveSchoolNavigation = result => result ? complete() : value.fail();
+      else complete();
     },
   };
   window.testNow = Date.parse("2026-12-03T04:00:00Z");
@@ -792,7 +797,7 @@ try {
   assert.equal(await evaluate("reLaunchCalls.length"), 3, "Failed direct navigation has bounded retries");
   assert.equal(await evaluate("audit.timers.size"), 0);
 
-  for (const action of ["exit", "destroy", "hidden", "timeout", "config"]) {
+  for (const action of ["exit", "destroy", "hidden", "timeout", "late", "config"]) {
     await fresh({ home: true, locationDeferred: true });
     await evaluate("store.map.mapInfo.config={term_id:5000}");
     await inject();
@@ -800,6 +805,7 @@ try {
     if (action === "exit") await evaluate("location.hash='/pages/other/index'");
     if (action === "destroy") await evaluate("window.__dzhzRunUi.destroy()");
     if (action === "hidden") await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'))");
+    if (action === "late") await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(performance,'now',{value:()=>1000000})");
     if (action === "timeout") await evaluate("Object.defineProperty(performance,'now',{value:()=>1000000});vm.showTips=true");
     if (action === "config") await evaluate("store.map.mapInfo.config={term_id:5001};vm.loading=true");
     await wait(100);
@@ -812,6 +818,20 @@ try {
       await active();
       assert.deepEqual(await evaluate("schoolEntryCalls"), ["location", "location-ready", "clocks", "navigate"], "Foreground entry reuses the completed school fix");
     }
+    if (action === "late") {
+      await evaluate("testHidden=false;document.dispatchEvent(new Event('visibilitychange'))");
+      await until("toasts.length===1", "A success received after the deadline remains a timeout on resume");
+      assert.deepEqual(await evaluate("reLaunchCalls"), []);
+      assert.equal(await evaluate("audit.timers.size"), 0);
+    }
+    if (action === "exit" || action === "destroy") {
+      if (action === "exit") await evaluate("location.hash='/pages/run/index'");
+      else await inject();
+      await until("schoolEntryCalls.filter(item=>item==='location').length===2", "Cancelled entry releases the latch for the next visit");
+      await evaluate("resolveSchoolLocation(true)");
+      await active();
+      assert.equal(await evaluate("reLaunchCalls.length"), 1, "A later visit enters exactly once");
+    }
     if (action === "config") {
       await evaluate("vm.loading=false");
       await until("schoolEntryCalls.filter(item=>item==='location').length===2", "New config starts its own initialization");
@@ -821,11 +841,28 @@ try {
     }
   }
 
-  await fresh({ home: true });
-  await evaluate("vm.isStart=true;store.map.mapInfo.config={term_id:5000};vm.getLocation=()=>{throw new Error('Active run must not collect entry GPS')}");
-  await inject(); await active();
-  assert.deepEqual(await evaluate("schoolEntryCalls"), ["navigate"], "An unfinished run resumes directly without reassigning points");
-  assert.equal(await evaluate("vm.isStart"), true);
+  for (const running of [true, false]) {
+    await fresh({ home: true });
+    await evaluate(`vm.isStart=${running};vm.runTime=35;store.map.mapInfo.config={term_id:5000};vm.getLocation=()=>{throw new Error('Unfinished run must not collect entry GPS')}`);
+    await inject(); await active();
+    assert.deepEqual(await evaluate("schoolEntryCalls"), ["navigate"], "An unfinished run resumes directly without reassigning points");
+    assert.deepEqual(await evaluate("[vm.isStart,vm.runTime]"), [running, 35]);
+  }
+
+  await fresh({ home: true, navigationDeferred: true });
+  await evaluate("store.map.mapInfo.config={term_id:5000}");
+  await inject();
+  await until("reLaunchCalls.length===1", "The first direct navigation is issued");
+  await evaluate("testHidden=true;document.dispatchEvent(new Event('visibilitychange'));resolveSchoolNavigation(false)");
+  await wait(100);
+  assert.equal(await evaluate("audit.timers.size"), 0, "A background navigation failure only releases its attempt");
+  await evaluate("testHidden=false;document.dispatchEvent(new Event('visibilitychange'))");
+  await until("reLaunchCalls.length===2", "Foreground resume retries a failed background navigation");
+  await evaluate("navigationFailures[0]()");
+  await inject({ ...theme, dark: true });
+  assert.equal(await evaluate("reLaunchCalls.length"), 2, "An old navigation failure cannot release a newer attempt");
+  await evaluate("resolveSchoolNavigation(true)");
+  await active();
 
   await fresh(); await inject(); await active();
   await evaluate(`window.previousMap=mapComponent._map;

@@ -13,7 +13,7 @@
   try{memory=JSON.parse(localStorage.getItem(memoryKey)||'{}')||{};}catch(e){}
   if(typeof memory!=='object'||Array.isArray(memory))memory={};
   var state={
-    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,attempt:0,landingAttempts:0,generation:0,
+    frame:0,bootstrap:0,clock:0,locateTimer:0,landingTimer:0,landing:null,navigation:null,attempt:0,landingAttempts:0,generation:0,
     vm:null,unwatch:null,observed:undefined,observedState:undefined,observedHandle:undefined,
     observedButtons:undefined,modal:null,active:false,destroyed:false,
     map:null,failedMap:null,gestureSnapshots:new Map(),pending:null,locateRequest:0,themeKey:'',dark:false,
@@ -356,6 +356,9 @@
   function openRunningPage(){
     if(route()!=='/pages/run/index')return;
     var vm=state.vm,cfg=config(),request=state.landing;
+    if(state.navigation&&(state.navigation.vm!==vm||state.navigation.config!==cfg)){
+      state.navigation=null;window.__dzhzRunLandingStarted=false;
+    }
     if(request&&(request.vm!==vm||request.config!==cfg)){
       clearTimeout(state.landingTimer);state.landingTimer=0;state.landing=null;
       window.__dzhzRunLandingStarted=false;request=null;
@@ -381,9 +384,9 @@
       !window.uni||typeof uni.reLaunch!=='function')return;
     if(!request){
       if(window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
-      if(vm.isStart!==true&&typeof vm.getLocation!=='function')return;
+      if(!unfinished(vm)&&typeof vm.getLocation!=='function')return;
       window.__dzhzRunLandingStarted=true;state.landingAttempts++;
-      request={vm:vm,config:cfg,pending:vm.isStart!==true,deadline:performance.now()+8000};
+      request={vm:vm,config:cfg,pending:!unfinished(vm),deadline:performance.now()+8000};
       state.landing=request;
       if(request.pending){
         // Use the school's coordinate conversion/store update before its run page assigns points.
@@ -391,7 +394,7 @@
           if(state.destroyed||state.landing!==request||!request.pending)return;
           var info=mapInfo();
           request.pending=false;
-          request.failed=!result||!info||!validCoordinates(info.latitude,info.longitude);
+          request.failed=performance.now()>=request.deadline||!result||!info||!validCoordinates(info.latitude,info.longitude);
           clearTimeout(state.landingTimer);state.landingTimer=0;schedule();
         };
         try{Promise.resolve(vm.getLocation()).then(settle,function(){settle(null);});}catch(e){settle(null);}
@@ -399,10 +402,12 @@
       }
     }
     state.landing=null;
-    var generation=state.generation;
+    var navigation={vm:vm,config:cfg};
+    state.navigation=navigation;
     var failed=function(){
-      if(!state.destroyed&&generation===state.generation&&state.vm===vm&&route()==='/pages/run/index'){
-        window.__dzhzRunLandingStarted=false;scheduleRetry();
+      if(!state.destroyed&&state.navigation===navigation&&pageVm()===vm&&config()===cfg&&route()==='/pages/run/index'){
+        state.navigation=null;window.__dzhzRunLandingStarted=false;
+        if(!document.hidden)scheduleRetry();
       }
     };
     try{uni.reLaunch({url:'/pages_run/runing',fail:failed});}catch(e){failed();}
@@ -607,7 +612,11 @@
   }
   function resume(){state.attempt=0;if(!document.hidden)schedule();}
   function visibility(){if(document.hidden)pause();else resume();}
-  function onRoute(){pause();deactivate();state.landing=null;state.failedMap=null;state.landingAttempts=0;resume();}
+  function cancelLanding(){
+    if(state.landing)window.__dzhzRunLandingStarted=false;
+    state.landing=null;state.navigation=null;
+  }
+  function onRoute(){pause();deactivate();cancelLanding();state.failedMap=null;state.landingAttempts=0;resume();}
   function onClick(event){
     if(document.hidden||!state.active)return;
     var target=event.target&&event.target.closest?event.target:null;
@@ -655,7 +664,7 @@
   function destroy(){
     if(state.destroyed)return;
     pause();deactivate();state.destroyed=true;
-    state.landing=null;
+    cancelLanding();
     if(state.gestureSnapshots.size||state.styleSnapshots.size){
       // Keep only pending map snapshots; disabling must not leave background work.
       window.__dzhzRunUiRecovery={version:2,gestures:Array.from(state.gestureSnapshots.values()),styles:Array.from(state.styleSnapshots.values())};
