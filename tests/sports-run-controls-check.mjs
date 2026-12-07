@@ -136,9 +136,11 @@ function setupSchool(options) {
   const entry = document.querySelector(".run__start-btn");
   if (entry) entry.onclick = () => vm.handleStart();
   window.originalClicks = 0; window.marker = 1;
+  window.schoolRefreshClicks = 0;
+  vm.handleReloadClocks = () => { originalClicks++; schoolRefreshClicks++; };
   window.schoolLocateClicks = 0;
   document.querySelector(".original-locate").onclick = () => originalClicks++;
-  document.querySelector(".original-refresh").onclick = () => originalClicks++;
+  document.querySelector(".original-refresh").onclick = () => vm.handleReloadClocks();
   document.querySelector(".location").onclick = () => schoolLocateClicks++;
   document.querySelector(".modal_green").onclick = () => { vm.showPassSetting = false; };
   document.querySelector(".runing-handle__tips-icon").onclick = () => { vm.showTips = false; };
@@ -863,6 +865,50 @@ try {
   assert.equal(await evaluate("reLaunchCalls.length"), 2, "An old navigation failure cannot release a newer attempt");
   await evaluate("resolveSchoolNavigation(true)");
   await active();
+
+  for (const action of ["exit", "destroy"]) {
+    await fresh({ home: true, navigationDeferred: true });
+    await evaluate("store.map.mapInfo.config={term_id:5000}");
+    await inject();
+    await until("reLaunchCalls.length===1", "Navigation remains pending before cancellation");
+    if (action === "exit") await evaluate("location.hash='/pages/other/index'");
+    else await evaluate("window.__dzhzRunUi.destroy()");
+    await wait(100);
+    await evaluate("navigationFailures[0]()");
+    if (action === "exit") await evaluate("location.hash='/pages/run/index'");
+    else await inject();
+    await until("reLaunchCalls.length===2", "Cancelled navigation releases its latch even after teardown");
+    await evaluate("navigationFailures[0]()");
+    await inject({ ...theme, dark: true });
+    assert.equal(await evaluate("reLaunchCalls.length"), 2, "An abandoned navigation cannot release its replacement");
+    await evaluate("resolveSchoolNavigation(true)");
+    await active();
+    await evaluate("document.body.insertAdjacentHTML('beforeend','<button class=\"run__start-btn\">学校首页</button>');location.hash='/pages/run/index'");
+    await wait(200);
+    assert.equal(await evaluate("reLaunchCalls.length"), 2, "Successful navigation retains the one-shot latch on return home");
+  }
+
+  for (const unknownState of ["undefined", "null", "'false'"]) {
+    await fresh({ home: true });
+    await evaluate(`vm.isStart=${unknownState};store.map.mapInfo.config={term_id:5000}`);
+    await inject();
+    await wait(200);
+    assert.deepEqual(await evaluate("[schoolEntryCalls,reLaunchCalls]"), [[], []], "Unknown running state preserves the school home page");
+    await evaluate("vm.isStart=false");
+    await active();
+    assert.equal(await evaluate("reLaunchCalls.length"), 1, "Confirmed idle state can initialize and enter normally");
+  }
+
+  await fresh();
+  await evaluate(`const row=document.querySelector('.runing-handle__btns');
+    row.insertBefore(document.querySelector('.original-refresh'),row.firstChild);`);
+  await inject(); await active();
+  await evaluate("document.querySelector('.dzhz-run-refresh').click()");
+  assert.deepEqual(await evaluate("[schoolRefreshClicks,originalClicks]"), [1, 1], "Swapped icons still dispatch only the named school refresh action");
+  await evaluate("vm.handleReloadClocks=null;document.querySelector('.dzhz-run-refresh').click()");
+  await until("!document.querySelector('.dzhz-run-refresh,.dzhz-run-locate')", "An unknown refresh handler restores both school side controls");
+  assert.equal(await evaluate(`[...document.querySelectorAll('.runing-handle__btns-icon')].every(el=>getComputedStyle(el).display!=='none')`), true);
+  assert.equal(await evaluate("schoolRefreshClicks"), 1, "A stale custom refresh cannot invoke an unknown handler");
 
   await fresh(); await inject(); await active();
   await evaluate(`window.previousMap=mapComponent._map;

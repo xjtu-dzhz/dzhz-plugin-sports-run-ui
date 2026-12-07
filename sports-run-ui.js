@@ -380,7 +380,7 @@
         return;
       }
     }
-    if(!cfg||!document.querySelector('.run__start-btn')||!vm||vm.loading!==false||
+    if(!cfg||!document.querySelector('.run__start-btn')||!vm||typeof vm.isStart!=='boolean'||vm.loading!==false||
       !window.uni||typeof uni.reLaunch!=='function')return;
     if(!request){
       if(window.__dzhzRunLandingStarted||state.landingAttempts>=3)return;
@@ -457,7 +457,8 @@
   }
   function activate(value,map){
     var locate=value.row.querySelector('.dzhz-run-locate');
-    var customLocate=!map||map!==state.failedMap&&canLocate(map);
+    var canRefresh=typeof state.vm.handleReloadClocks==='function';
+    var customLocate=(value.originals.length<2||canRefresh)&&(!map||map!==state.failedMap&&canLocate(map));
     if(customLocate){
       ensureButton(value.row,'locate','回到当前位置');
       if(value.originals[0])value.originals[0].setAttribute('data-dzhz-replaced','locate');
@@ -467,13 +468,16 @@
       if(value.originals[0])value.originals[0].removeAttribute('data-dzhz-replaced');
     }
     var refresh=value.row.querySelector('.dzhz-run-refresh');
-    if(!unfinished(state.vm)&&value.originals.length===2){
+    if(!unfinished(state.vm)&&value.originals.length===2&&canRefresh){
       ensureButton(value.row,'refresh','刷新打卡点');
       value.originals[1].setAttribute('data-dzhz-replaced','refresh');
     }else{
       if(refresh)refresh.remove();
     }
-    if(value.originals[1])value.originals[1].setAttribute('data-dzhz-replaced','refresh');
+    if(value.originals[1]){
+      if(canRefresh)value.originals[1].setAttribute('data-dzhz-replaced','refresh');
+      else value.originals[1].removeAttribute('data-dzhz-replaced');
+    }
     if(!value.row.hasAttribute('data-dzhz-locate'))value.row.setAttribute('data-dzhz-locate','1');
     var count=String(value.buttons.length);
     if(value.row.getAttribute('data-dzhz-actions')!==count)value.row.setAttribute('data-dzhz-actions',count);
@@ -613,7 +617,7 @@
   function resume(){state.attempt=0;if(!document.hidden)schedule();}
   function visibility(){if(document.hidden)pause();else resume();}
   function cancelLanding(){
-    if(state.landing)window.__dzhzRunLandingStarted=false;
+    if(state.landing||state.navigation&&route()!=='/pages_run/runing')window.__dzhzRunLandingStarted=false;
     state.landing=null;state.navigation=null;
   }
   function onRoute(){pause();deactivate();cancelLanding();state.failedMap=null;state.landingAttempts=0;resume();}
@@ -638,7 +642,11 @@
     if(!button||!value.row.contains(button)){schedule();return;}
     event.preventDefault();event.stopImmediatePropagation();
     if(button.classList.contains('dzhz-run-locate'))startLocate(button,value);
-    else if(!unfinished(state.vm)&&value.originals[1])value.originals[1].click();
+    else if(!unfinished(state.vm)){
+      // Call the named school action rather than guessing an icon's handler from its position.
+      if(typeof state.vm.handleReloadClocks==='function')state.vm.handleReloadClocks();
+      else schedule();
+    }
   }
   function accessible(el,label){
     var owned=el.getAttribute('data-dzhz-accessible');
